@@ -12,6 +12,7 @@ import {parseExtractorTelemetry} from './progress-metrics.mjs';
 import {safeMediaTitle,fallbackMediaTitle,displayDownloadName,contentDisposition,titleFromExtractorLog} from './download-names.mjs';
 import {convertBackupAudio} from './audio-formats.mjs';
 import {probeVideoHeight} from './video-quality.mjs';
+const isYouTubeSource=url=>/^(?:youtube\.com|m\.youtube\.com|music\.youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(new URL(url).hostname.replace(/^www\./,''));
 export function validate(input){
  const u=new URL(input.url);if(u.protocol!=='https:'||u.username||u.password||u.port)throw Error('Use an HTTPS video link.');
  const h=u.hostname.replace(/^www\./,'');let allowed=false;
@@ -43,9 +44,11 @@ export function argumentsFor(input,dir){const x=validate(input);const filter=x.h
  else if(ext==='mp4'){const combined='best[ext=mp4]'+filter;const separate=video('mp4')+'+'+audio('m4a');const isInstagram=new URL(x.url).hostname.replace(/^www\./,'')==='instagram.com';format=isInstagram?'best[height<=?'+(x.height||2160)+']/bestvideo*[height<=?'+(x.height||2160)+']+bestaudio/best':separate+'/'+combined+'/bestvideo'+filter+'+bestaudio/best'+filter}
  else if(ext==='webm')format=video('webm')+'+'+audio('webm')+'/best[ext=webm]'+filter+'/bestvideo'+filter+'+bestaudio/best'+filter;
  else format='bestvideo'+filter+'+bestaudio/best'+filter;
- const a=['-m','yt_dlp','--ignore-config','--no-playlist','--newline','--progress-template','download:%(progress._percent_str)s|%(progress._eta_str)s|%(progress.speed)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s','--print','after_move:VYRNIVO_MEDIA_TITLE:%(title)s','--socket-timeout','8','--extractor-retries','2','--retries','2','--fragment-retries','2','--concurrent-fragments','6','--max-filesize','200M','--match-filter','duration <=? 1800','--js-runtimes','node','-f',format,'-o',join(dir,'media.%(ext)s')];
+ const a=['-m','yt_dlp','--ignore-config','--no-playlist','--newline','--progress-template','download:%(progress._percent_str)s|%(progress._eta_str)s|%(progress.speed)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s','--print','after_move:VYRNIVO_MEDIA_TITLE:%(title)s','--socket-timeout','8','--extractor-retries','2','--retries','2','--fragment-retries','2','--concurrent-fragments',isYouTubeSource(x.url)?'1':'6','--max-filesize','200M','--match-filter','duration <=? 1800','--js-runtimes','node','-f',format,'-o',join(dir,'media.%(ext)s')];
  if(x.mode==='Audio only'){a.push('-x');if(x.container!=='Original audio')a.push('--audio-format',x.container.toLowerCase(),'--audio-quality',x.audioBitrate==='Source'?'0':x.audioBitrate.split(' ')[0]+'K')}
  else a.push('--merge-output-format',x.container.toLowerCase(),'--remux-video',x.container.toLowerCase());
+ // Pace authorized requests to avoid excessive upstream load; this cannot lift an existing block.
+ if(isYouTubeSource(x.url))a.push('--sleep-requests','0.75','--sleep-interval','5');
  a.push('--',x.url);return a;
 }
 export async function createDownloads({enabled=false,python='python3',onReady,spawnProcess=spawn,now=Date.now,fetchImpl=fetch,freeFallbackEnabled=false,verifyToken=async()=>({ok:true}),ownedEngineConfig=null,convertAudio=convertBackupAudio,lookupTitle=async()=>null,probeQuality=probeVideoHeight}={}){
@@ -74,7 +77,7 @@ export async function createDownloads({enabled=false,python='python3',onReady,sp
    }
   }
  };
- const youtubeInput=/^(?:youtube\.com|m\.youtube\.com|music\.youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(new URL(input.url).hostname.replace(/^www\./,''));
+ const youtubeInput=isYouTubeSource(input.url);
  const useBackupFirst=false; // Respect known upstream rate limits.
  const tryOwned=async()=>{
   j.stage='Connecting to Vyrnivo engine';j.progressPercent=null;j.estimatedSecondsRemaining=null;j.progressSource=null;j.progressUpdatedAt=null;j.speedBytesPerSecond=null;j.transferredBytes=null;j.totalBytes=null;
@@ -179,7 +182,7 @@ export async function createDownloads({enabled=false,python='python3',onReady,sp
  const timer=enabled?setInterval(()=>cleanup().catch(()=>{}),5000):null;timer?.unref();
  return {enabled,sweep:cleanup,close(){clearInterval(timer)},async handle(req,res,path){const send=(d,s=200)=>{res.writeHead(s,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(d))};if(path==='/api/downloads/status')return send({enabled,providers:['Temporary server storage'],maxBytes:50*1024*1024,audioFallbackFormats:freeFallbackEnabled?['MP3','M4A','WAV']:[],originalAudioRequiresSourceAccess:true,youtubeRetryAt,freeFallbackEnabled,backupRetryAt,sourceAvailability:{youtube:now()<youtubeRetryAt?'rate-limited':'unverified',instagram:'unverified'},maxMB:200,maxMinutes:30,retentionMinutes:10,reason:enabled?null:'Temporary download server is offline.'});if(!enabled)return send({error:'Download server is not connected.'},503);
  if(path==='/api/downloads/upload')return send({error:'Manual uploads are disabled. Paste a YouTube or Instagram link; Vyrnivo prepares a temporary download automatically.'},410);
- if(path==='/api/downloads'&&req.method==='POST'){let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)return send({error:'Request too large'},413)}let input,verificationToken;try{const payload=JSON.parse(body);input=validate(payload);verificationToken=payload.turnstileToken}catch(e){return send({error:e.message},400)}if(/(?:youtube\.com|youtu\.be)/.test(new URL(input.url).hostname)&&now()<youtubeRetryAt){res.setHeader('retry-after',String(Math.ceil((youtubeRetryAt-now())/1000)));return send({error:'YouTube is rate-limiting this server. Please wait before retrying; changing quality will not resolve this restriction.',retryAt:youtubeRetryAt,code:'SOURCE_RATE_LIMITED'},429)}const priorFailure=recentSourceFailures.get(input.url);
+ if(path==='/api/downloads'&&req.method==='POST'){let body='';for await(const chunk of req){body+=chunk;if(body.length>4096)return send({error:'Request too large'},413)}let input,verificationToken;try{const payload=JSON.parse(body);input=validate(payload);verificationToken=payload.turnstileToken}catch(e){return send({error:e.message},400)}if(isYouTubeSource(input.url)&&now()<youtubeRetryAt){res.setHeader('retry-after',String(Math.ceil((youtubeRetryAt-now())/1000)));return send({error:'YouTube is rate-limiting this server. Please wait before retrying; changing quality will not resolve this restriction.',retryAt:youtubeRetryAt,code:'SOURCE_RATE_LIMITED'},429)}const priorFailure=recentSourceFailures.get(input.url);
  if(priorFailure&&priorFailure.until<=now())recentSourceFailures.delete(input.url);
  if(priorFailure&&priorFailure.until>now()){
   res.setHeader('retry-after',String(Math.ceil((priorFailure.until-now())/1000)));
