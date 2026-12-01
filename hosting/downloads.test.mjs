@@ -66,8 +66,8 @@ test('an automatically extracted file expires after ten minutes',async()=>{
 });
 
 test('duplicate requests share a processing job; upstream 429 aborts early and enables cooldown',async()=>{
- let process,calls=0,kills=0,first,second;
- const m=await createDownloads({enabled:true,spawnProcess:()=>{
+ let process,calls=0,kills=0,first,second,backupCalls=0;
+ const m=await createDownloads({enabled:true,freeFallbackEnabled:true,fetchImpl:async()=>{backupCalls++;throw Error('rate limit must be respected')},spawnProcess:()=>{
   calls++;
   const p=new EventEmitter();
   p.stderr=new EventEmitter();
@@ -98,6 +98,7 @@ test('duplicate requests share a processing job; upstream 429 aborts early and e
    if(res.body.state==='failed')break;
   }
   assert.equal(kills,1,'Rate-limited extractor must terminate immediately');
+  assert.equal(backupCalls,0,'Rate-limited requests must not call the backup');
   const retry=await post();
   assert.equal(retry.status,429);
   assert.equal(retry.body.code,'SOURCE_RATE_LIMITED');
@@ -105,7 +106,7 @@ test('duplicate requests share a processing job; upstream 429 aborts early and e
  }finally{m.close()}
 });
 
-test('blocked Render YouTube extractor falls back to actual free API media bytes; next request skips known blocked source',async()=>{
+test('network failure uses configured backup media bytes; subsequent requests recheck source',async()=>{
  let localCalls=0,remoteCalls=0,result;
  const bytes=Buffer.alloc(512,0x29);
  const manager=await createDownloads({
@@ -118,7 +119,7 @@ test('blocked Render YouTube extractor falls back to actual free API media bytes
    localCalls++;
    const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();
    proc.kill=()=>queueMicrotask(()=>proc.emit('close',1));
-   queueMicrotask(()=>proc.stderr.emit('data',Buffer.from('HTTP Error 429: Too Many Requests')));
+   queueMicrotask(()=>{proc.stderr.emit('data',Buffer.from('connection reset'));proc.emit('close',1)});
    return proc;
   }
  });
@@ -143,12 +144,12 @@ test('blocked Render YouTube extractor falls back to actual free API media bytes
   assert.equal(localCalls,1);
   assert.equal(remoteCalls,1);
   await request('https://www.youtube.com/watch?v=jNQXAC9IVRw');
-  assert.equal(localCalls,1,'known local 429 cooldown should avoid another blocked local attempt');
+  assert.equal(localCalls,2,'network errors must not mark the source rate-limited');
   assert.equal(remoteCalls,2);
   const res={writeHead(){},end(text){result=JSON.parse(text)}};
   await manager.handle({method:'GET'},res,'/api/downloads/status');
   assert.equal(result.freeFallbackEnabled,true);
-  assert.equal(result.sourceAvailability.youtube,'backup-available');
+  assert.equal(result.sourceAvailability.youtube,'unverified');
  }finally{manager.close()}
 });
 
@@ -220,7 +221,7 @@ test('a configured Vyrnivo-owned worker is used before local or public fallback'
  }finally{manager.close()}
 });
 
-test('source-blocked audio downloads use one MP3 backup transfer then deliver requested M4A/WAV files',async()=>{
+test('network-failed audio downloads use one MP3 backup transfer then deliver requested M4A/WAV files',async()=>{
  for(const format of ['M4A','WAV']){
   let fetches=0,converted=0,last;
   const manager=await createDownloads({
@@ -228,7 +229,7 @@ test('source-blocked audio downloads use one MP3 backup transfer then deliver re
    spawnProcess:()=>{
     const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();
     proc.kill=()=>queueMicrotask(()=>proc.emit('close',1));
-    queueMicrotask(()=>proc.stderr.emit('data',Buffer.from('HTTP Error 429: Too Many Requests')));
+    queueMicrotask(()=>{proc.stderr.emit('data',Buffer.from('connection reset'));proc.emit('close',1)});
     return proc;
    },
    fetchImpl:async(url,init)=>{
