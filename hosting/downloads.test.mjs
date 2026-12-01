@@ -319,3 +319,16 @@ test('source validation rejects invalid containers, audio settings and URLs',()=
   {...input,url:'http://www.youtube.com/watch?v=BaW_jenozKc'},
  ])assert.throws(()=>validate(bad));
 });
+
+
+test('shared completion reports actual size and resolution and clears stale transfer telemetry',async()=>{
+ const bytes=Buffer.from('authorized-test-media');let last;
+ const manager=await createDownloads({enabled:true,probeQuality:async()=>480,
+ spawnProcess:(cmd,args)=>{const p=new EventEmitter();p.stdout=new EventEmitter();p.stderr=new EventEmitter();p.kill=()=>{};
+ queueMicrotask(async()=>{p.stdout.emit('data',Buffer.from('download: 60.0%|00:10|1024|100|200\\n'));await writeFile(args[args.indexOf('-o')+1].replace('%(ext)s','mp4'),bytes);p.emit('close',0)});return p;}});
+ try{const req=Readable.from([Buffer.from(JSON.stringify({...input,quality:'720p'}))]);req.method='POST';const res={writeHead(s){this.status=s},end(v){last=JSON.parse(v)}};
+ await manager.handle(req,res,'/api/downloads');assert.equal(res.status,202);const id=last.id;
+ for(let i=0;i<80;i++){await new Promise(r=>setTimeout(r,10));await manager.handle({method:'GET'},res,'/api/downloads/'+id);if(last.state!=='processing')break}
+ assert.equal(last.state,'ready',last.error);assert.equal(last.bytes,bytes.length);assert.equal(last.actualQuality,'480p');assert.equal(last.progressPercent,100);assert.equal(last.transferredBytes,null);assert.equal(last.speedBytesPerSecond,null);assert.equal(last.estimatedSecondsRemaining,null);assert.ok(last.expiresAt>Date.now()+590000);
+ }finally{manager.close()}
+});
