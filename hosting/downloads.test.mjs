@@ -1,6 +1,17 @@
 import test from 'node:test';import assert from'node:assert/strict';import{validate,argumentsFor,createDownloads}from'./downloads.mjs';import{EventEmitter}from'node:events';import{writeFile}from'node:fs/promises';import{PassThrough,Readable}from'node:stream';
 const input={url:'https://www.youtube.com/watch?v=BaW_jenozKc',mode:'Video + audio',quality:'1080p',container:'MP4'};
 test('rejects arbitrary hosts, playlists, credentials and shell inputs',()=>{for(const url of ['https://127.0.0.1/private','https://youtube.com.evil.test/watch?v=BaW_jenozKc','https://youtube.com/playlist?list=x','https://u:p@youtube.com/watch?v=BaW_jenozKc','; rm -rf /'])assert.throws(()=>validate({...input,url}));assert.equal(validate(input).height,1080);const args=argumentsFor(input,'/tmp/job');assert(args[args.indexOf('-f')+1].includes('bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]'));assert.equal(args.at(-2),'--')});
+test('YouTube requests are paced and use a single fragment worker; Instagram settings are unchanged',()=>{
+ for(const url of [input.url,'https://youtu.be/BaW_jenozKc','https://www.youtube-nocookie.com/embed/BaW_jenozKc']){
+  const args=argumentsFor({...input,url},'/tmp/pacing');
+  assert.equal(args[args.indexOf('--concurrent-fragments')+1],'1');
+  assert.equal(args[args.indexOf('--sleep-requests')+1],'0.75');
+  assert.equal(args[args.indexOf('--sleep-interval')+1],'5');
+ }
+ const args=argumentsFor({...input,url:'https://www.instagram.com/reel/ABCdef1234/'},'/tmp/pacing');
+ assert.equal(args[args.indexOf('--concurrent-fragments')+1],'6');
+ assert.equal(args.includes('--sleep-requests'),false);
+});
 test('container choices prefer compatible streams and preserve audio-only behavior',()=>{
  const mp4=argumentsFor(input,'/tmp/job');assert(mp4[mp4.indexOf('-f')+1].includes('bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]'));
  const webm=argumentsFor({...input,container:'WebM'},'/tmp/job');assert(webm[webm.indexOf('-f')+1].includes('bestvideo[ext=webm][height<=1080]+bestaudio[ext=webm]'));

@@ -4,10 +4,14 @@ import {argumentsFor} from './downloads.mjs';
 import {readFileSync} from 'node:fs';
 const url='https://www.youtube.com/watch?v=jNQXAC9IVRw';
 const base={url,mode:'Video + audio',quality:'720p',container:'MP4'};
-test('bounded fragment parallelism is enabled for compatible media',()=>{
+test('fragment concurrency respects source-specific request pacing',()=>{
  const args=argumentsFor(base,'/tmp/vyrnivo-test');
  const at=args.indexOf('--concurrent-fragments');
- assert.equal(args[at+1],'6');
+ assert.equal(args[at+1],'1');
+ const instagram=argumentsFor({...base,url:'https://www.instagram.com/reel/ABCdef1234/'},'/tmp/vyrnivo-test');
+ assert.equal(instagram[instagram.indexOf('--concurrent-fragments')+1],'6');
+ assert.equal(args[args.indexOf('--sleep-requests')+1],'0.75');
+ assert.equal(instagram.includes('--sleep-requests'),false);
  assert.equal(args[args.indexOf('--fragment-retries')+1],'2');
  assert.equal(args[args.indexOf('--extractor-retries')+1],'2');
 });
