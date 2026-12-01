@@ -73,7 +73,7 @@ test('indexed Discover title becomes filename for a backup MP3 even without sour
   spawnProcess:()=>{
    const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();
    proc.kill=()=>queueMicrotask(()=>proc.emit('close',1));
-   queueMicrotask(()=>proc.stderr.emit('data',Buffer.from('HTTP Error 429: Too Many Requests')));
+   queueMicrotask(()=>{proc.stderr.emit('data',Buffer.from('connection reset'));proc.emit('close',1)});
    return proc;
   },
   fetchImpl:async()=>{invoked++;return new Response(fakeMP3,{status:200,headers:{'content-type':'audio/mpeg'}})}
@@ -93,7 +93,7 @@ test('content disposition media metadata wins for backup and malformed hinted ti
   spawnProcess:()=>{
    const proc=new EventEmitter();proc.stdout=new EventEmitter();proc.stderr=new EventEmitter();
    proc.kill=()=>queueMicrotask(()=>proc.emit('close',1));
-   queueMicrotask(()=>proc.stderr.emit('data',Buffer.from('HTTP Error 429: Too Many Requests')));
+   queueMicrotask(()=>{proc.stderr.emit('data',Buffer.from('connection reset'));proc.emit('close',1)});
    return proc;
   },
   fetchImpl:async()=>new Response(Buffer.alloc(450,0x30),{status:200,headers:{
