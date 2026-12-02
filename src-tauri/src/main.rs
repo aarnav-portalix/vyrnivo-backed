@@ -16,11 +16,11 @@ fn convert(input: &Path, output: &Path) -> Result<Conversion, String> {
     let stream = MediaSourceStream::new(Box::new(file), Default::default());
     let probed = symphonia::default::get_probe().format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default()).map_err(|e| e.to_string())?;
     let mut format = probed.format;
-    let track = format.default_track().ok_or("No supported audio track found.")?;
+    let track = format.tracks().iter().find(|t| t.codec_params.codec != symphonia::core::codecs::CODEC_TYPE_NULL && (t.codec_params.sample_rate.is_some() || t.codec_params.channels.is_some())).ok_or("No supported audio track found.")?;
     let id = track.id;
     let mut decoder = symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default()).map_err(|e| e.to_string())?;
     let parent = output.parent().ok_or("Invalid output folder.")?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+    let temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
     let mut writer = None;
     let mut signature = (0u32, 0u16);
     let mut samples_written = 0u64;
@@ -37,7 +37,7 @@ fn convert(input: &Path, output: &Path) -> Result<Conversion, String> {
         if channels == 0 || channels > 32 || spec.rate == 0 { return Err("Unsupported audio layout.".into()); }
         if writer.is_none() {
             signature = (spec.rate, channels);
-            writer = Some(hound::WavWriter::new(temp.as_file_mut(), hound::WavSpec { channels, sample_rate: spec.rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).map_err(|e| e.to_string())?);
+            writer = Some(hound::WavWriter::new(std::io::BufWriter::new(temp.reopen().map_err(err)?), hound::WavSpec { channels, sample_rate: spec.rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int }).map_err(|e| e.to_string())?);
         }
         if signature != (spec.rate, channels) { return Err("Audio layout changed during conversion.".into()); }
         let mut buffer = SampleBuffer::<i16>::new(decoded.capacity() as u64, spec);
