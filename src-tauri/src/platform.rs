@@ -1,0 +1,179 @@
+//! Native retrieval of individually authorized media. No server relay, browser
+//! cookies, private API credentials, proxy rotation or access-denial fallback.
+use std::{fs::{self,File}, io::{Read,Seek,SeekFrom}, path::{Path,PathBuf}, process::{Command,Stdio}, sync::Mutex, time::{Duration,Instant}};
+use tauri::{Manager,AppHandle,path::BaseDirectory};
+use super::{safe_https,SavedFile};
+
+const MAX_BYTES:u64=200*1024*1024;
+static ACTIVE:Mutex<()>=Mutex::new(());
+static COOLDOWNS:Mutex<[Option<Instant>;2]>=Mutex::new([None,None]);
+
+fn shortcode(s:&str,min:usize,max:usize)->bool{
+    (min..=max).contains(&s.len()) && s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'||b==b'_')
+}
+fn canonical_platform_url(raw:&str)->Result<(String,usize),String>{
+    if raw.len()>4096 { return Err("Link is too long.".into()); }
+    let u=safe_https(raw)?;
+    let host=u.host_str().unwrap_or("");
+    let parts:Vec<_>=u.path_segments().ok_or("Invalid media URL.")?.filter(|s|!s.is_empty()).collect();
+    if ["youtube.com","www.youtube.com","m.youtube.com","music.youtube.com","youtu.be"].contains(&host){
+        let id=if host=="youtu.be" && parts.len()==1 {Some(parts[0].to_owned())}
+        else if host!="youtu.be" && parts.as_slice()==["watch"] {u.query_pairs().find(|(k,_)|k=="v").map(|(_,v)|v.into_owned())}
+        else if host!="youtu.be" && parts.len()==2 && parts[0]=="shorts" {Some(parts[1].to_owned())}
+        else {None};
+        let id=id.filter(|s|shortcode(s,11,11)).ok_or("Enter a single YouTube video or Shorts URL.")?;
+        return Ok((format!("https://www.youtube.com/watch?v={id}"),0))
+    }
+    if ["instagram.com","www.instagram.com"].contains(&host) && parts.len()==2 && ["reel","reels","p"].contains(&parts[0]) && shortcode(parts[1],3,30){
+        let kind=if parts[0]=="p" {"p"}else{"reel"};
+        return Ok((format!("https://www.instagram.com/{kind}/{}/",parts[1]),1))
+    }
+    Err("Enter a supported individual video or Reel link, not a playlist, account or private stream.".into())
+}
+
+fn arguments(url:&str,node:&Path,output:&Path)->Vec<std::ffi::OsString>{
+    let mut args:Vec<std::ffi::OsString>=[
+        "--ignore-config","--no-plugin-dirs","--no-remote-components",
+        "--no-cookies","--no-cookies-from-browser","--no-cache-dir",
+        "--no-playlist","--max-downloads","1","--age-limit","17",
+        "--match-filters","!is_live & duration <=? 1800",
+        "--retries","0","--fragment-retries","0","--extractor-retries","0",
+        "--abort-on-unavailable-fragments","--concurrent-fragments","1",
+        "--socket-timeout","15","--max-filesize","200M",
+        "--no-js-runtimes","--js-runtimes"
+    ].iter().map(|v|std::ffi::OsString::from(*v)).collect();
+    let mut runtime=std::ffi::OsString::from("node:");
+    runtime.push(node.as_os_str());
+    args.push(runtime);
+    // A single MP4 containing both audio and video. No hidden quality claims or
+    // implicit FFmpeg dependency. Separate/adaptive streams are not supported yet.
+    args.extend(["--format","b[ext=mp4][vcodec!=none][acodec!=none]","--no-progress","--no-warnings","--output"].iter().map(|v|std::ffi::OsString::from(*v)));
+    args.push(output.as_os_str().to_owned());
+    args.push("--".into());
+    args.push(url.into());
+    args
+}
+
+fn tail(path:&Path)->String{
+    let mut out=Vec::new();
+    if let Ok(mut f)=File::open(path){
+        let n=f.metadata().map(|m|m.len()).unwrap_or(0);
+        if f.seek(SeekFrom::Start(n.saturating_sub(16000))).is_ok(){
+            let _=f.take(16000).read_to_end(&mut out);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+fn denial(s:&str)->Option<&'static str>{
+    let s=s.to_ascii_lowercase();
+    if s.contains("429")||s.contains("too many requests")||s.contains("rate-limit")||s.contains("rate limit"){
+        Some("The platform rate-limited this request. Try again later; no alternate route was attempted.")
+    }else if s.contains("403")||s.contains("sign in")||s.contains("login required")||s.contains("not a bot")||s.contains("age-restrict")||s.contains("age restricted")||s.contains("private video")||s.contains("verify your age")||s.contains("authentication required"){
+        Some("The platform refused access or requires account or age verification. Open the original source; Vyrnivo will not bypass this.")
+    }else{None}
+}
+fn total_bytes(dir:&Path)->u64{
+    fs::read_dir(dir).ok().into_iter().flatten().filter_map(Result::ok).filter_map(|e|e.metadata().ok()).map(|m|m.len()).sum()
+}
+fn run_engine(exe:&Path,node:&Path,url:&str,source:usize,output:&Path)->Result<SavedFile,String>{
+    let _guard=ACTIVE.try_lock().map_err(|_|"Another media download is running.")?;
+    {
+        let state=COOLDOWNS.lock().map_err(|_|"Download state unavailable.")?;
+        if state[source].is_some_and(|t|t>Instant::now()){
+            return Err("This platform is temporarily rate-limited. Please try again later.".into())
+        }
+    }
+    if !exe.is_file() || !node.is_file(){return Err("The packaged native engine is missing. Reinstall a verified build.".into())}
+    if output.exists(){return Err("Choose a new filename. Existing files are not overwritten.".into())}
+    let parent=output.parent().ok_or("Invalid save folder.")?;
+    let work=tempfile::tempdir_in(parent).map_err(|e|e.to_string())?;
+    let media=work.path().join("media.mp4");
+    let log=work.path().join("engine.log");
+    let stdout=File::create(&log).map_err(|e|e.to_string())?;
+    let stderr=stdout.try_clone().map_err(|e|e.to_string())?;
+    let mut cmd=Command::new(exe);
+    cmd.args(arguments(url,node,&media)).current_dir(work.path()).stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child=cmd.spawn().map_err(|_|"The native media engine could not start.")?;
+    let started=Instant::now();
+    let status=loop{
+        match child.try_wait(){
+            Ok(Some(s))=>break s,
+            Ok(None)=>{},
+            Err(_)=>{let _=child.kill();let _=child.wait();return Err("Media engine stopped unexpectedly.".into())}
+        }
+        if let Some(reason)=denial(&tail(&log)){
+            let _=child.kill();let _=child.wait();
+            if let Ok(mut state)=COOLDOWNS.lock(){state[source]=Some(Instant::now()+Duration::from_secs(1800))}
+            return Err(reason.into())
+        }
+        if started.elapsed()>Duration::from_secs(180)||total_bytes(work.path())>MAX_BYTES+2*1024*1024{
+            let _=child.kill();let _=child.wait();
+            return Err("Media exceeded the three-minute preparation or 200 MB file limit.".into())
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let logs=tail(&log);
+    if let Some(reason)=denial(&logs){
+        if let Ok(mut state)=COOLDOWNS.lock(){state[source]=Some(Instant::now()+Duration::from_secs(1800))}
+        return Err(reason.into())
+    }
+    if !status.success(){
+        return Err("The source did not offer a supported combined MP4, or the native engine failed. No file was saved.".into())
+    }
+    let mut file=File::open(&media).map_err(|_|"No eligible MP4 was returned by the source.")?;
+    let bytes=file.metadata().map_err(|e|e.to_string())?.len();
+    if !(12..=MAX_BYTES).contains(&bytes){return Err("The received file is empty or exceeds the size limit.".into())}
+    // Reject obvious HTML/error responses and unexpected containers.
+    let mut signature=[0u8;12];
+    file.read_exact(&mut signature).map_err(|_|"Incomplete MP4 file.")?;
+    if &signature[4..8]!=b"ftyp"{return Err("The received file is not a recognized MP4 container.".into())}
+    file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
+    let mut saved=tempfile::NamedTempFile::new_in(parent).map_err(|e|e.to_string())?;
+    let copied=std::io::copy(&mut file,&mut saved).map_err(|e|e.to_string())?;
+    if copied!=bytes{return Err("The local save was incomplete.".into())}
+    saved.persist_noclobber(output).map_err(|e|e.to_string())?;
+    Ok(SavedFile{name:output.file_name().unwrap_or_default().to_string_lossy().into_owned(),bytes})
+}
+
+#[tauri::command]
+pub(crate) async fn save_platform_media(app:AppHandle,url:String,authorized:bool)->Result<Option<SavedFile>,String>{
+    if !authorized{return Err("Confirm that the platform and rights holder authorize this download.".into())}
+    let (url,source)=canonical_platform_url(&url)?;
+    let resource=app.path().resolve("engine",BaseDirectory::Resource).map_err(|_|"Cannot locate native engine resources.")?;
+    let exe:PathBuf=resource.join("yt-dlp.exe");
+    let node:PathBuf=resource.join("node.exe");
+    tauri::async_runtime::spawn_blocking(move||{
+        let Some(output)=rfd::FileDialog::new().add_filter("MP4 video",&["mp4"]).set_file_name("vyrnivo-video.mp4").save_file() else{return Ok(None)};
+        if !output.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("mp4")){return Err("Save the video with an .mp4 extension.".into())}
+        run_engine(&exe,&node,&url,source,&output).map(Some)
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn individual_media_links_only(){
+        assert_eq!(canonical_platform_url("https://youtu.be/Abcdef12345?si=abc").unwrap().0,"https://www.youtube.com/watch?v=Abcdef12345");
+        assert!(canonical_platform_url("https://www.youtube.com/shorts/Abcdef12345").is_ok());
+        assert!(canonical_platform_url("https://www.instagram.com/reel/ABC123/").is_ok());
+        for u in ["https://www.youtube.com/playlist?list=abc","https://youtube.com.evil.test/watch?v=Abcdef12345","https://instagram.com/example/","https://127.0.0.1/","http://youtu.be/Abcdef12345"]{
+            assert!(canonical_platform_url(u).is_err(),"{u}");
+        }
+    }
+    #[test]
+    fn deny_access_and_limit_retries(){
+        assert!(denial("HTTP Error 429: Too Many Requests").is_some());
+        assert!(denial("Sign in to confirm your age").is_some());
+        assert!(denial("HTTP Error 403").is_some());
+        let args=arguments("https://www.youtube.com/watch?v=Abcdef12345",Path::new("node.exe"),Path::new("media.mp4"));
+        let args:Vec<_>=args.iter().map(|a|a.to_string_lossy()).collect();
+        for key in ["--ignore-config","--no-cookies","--no-cookies-from-browser","--no-remote-components","--age-limit"]{assert!(args.iter().any(|a|a==key))}
+        let at=args.iter().position(|a|a=="--extractor-retries").unwrap();assert_eq!(args[at+1],"0");
+    }
+}
