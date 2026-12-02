@@ -16,14 +16,17 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.23.5'
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
       - name: Build local React UI
         run: node desktop/build.cjs
       - name: Generate app icons from original Vyrnivo logo
         run: npx --yes --package @tauri-apps/cli@2 tauri icon src/vyrnivo-mark.svg
-      - name: Run native conversion test
+      - name: Prepare pinned native media engine
+        shell: pwsh
+        run: ./desktop/prepare-engine.ps1
+      - name: Run native conversion and source validation tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
       - name: Build Windows NSIS installer
         run: npx --yes --package @tauri-apps/cli@2 tauri build --bundles nsis
