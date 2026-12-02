@@ -72,6 +72,30 @@ fn denial(s:&str)->Option<&'static str>{
         Some("The platform refused access or requires account or age verification. Open the original source; Vyrnivo will not bypass this.")
     }else{None}
 }
+// Exit 101 can signal that the configured single-download limit was reached
+// after writing the file. Do not treat other nonzero exits as success.
+fn completed_exit(code:Option<i32>,logs:&str,file_exists:bool)->bool{
+    if denial(logs).is_some() || !file_exists { return false; }
+    if code==Some(0){return true;}
+    let log=logs.to_ascii_lowercase();
+    code==Some(101) && log.contains("maximum number of downloads reached") &&
+        log.contains("--max-downloads") && !log.lines().any(|line|line.trim_start().starts_with("error:"))
+}
+fn failure_message(code:Option<i32>,logs:&str)->String{
+    let s=logs.to_ascii_lowercase();
+    let reason=if s.contains("no such option")||s.contains("unrecognized arguments")||s.contains("invalid option"){
+        "ENGINE_ARGUMENT_ERROR: The packaged engine rejected its configuration."
+    }else if s.contains("requested format is not available")||s.contains("no video formats")||s.contains("no formats"){
+        "FORMAT_UNAVAILABLE: The source did not offer a supported combined MP4."
+    }else if s.contains("timed out")||s.contains("connection reset")||s.contains("certificate verify failed")||s.contains("unable to resolve"){
+        "NETWORK_ERROR: The source connection could not complete."
+    }else if s.contains("maximum number of downloads reached"){
+        "OUTPUT_MISSING: The engine reached its download limit without a verified output file."
+    }else{
+        "EXTRACTION_FAILED: No supported media file was returned."
+    };
+    format!("{reason} (Engine exit: {}).",code.map(|n|n.to_string()).unwrap_or_else(||"unknown".into()))
+}
 fn total_bytes(dir:&Path)->u64{
     fs::read_dir(dir).ok().into_iter().flatten().filter_map(Result::ok).filter_map(|e|e.metadata().ok()).map(|m|m.len()).sum()
 }
@@ -122,8 +146,8 @@ fn run_engine(exe:&Path,node:&Path,url:&str,source:usize,output:&Path)->Result<S
         if let Ok(mut state)=COOLDOWNS.lock(){state[source]=Some(Instant::now()+Duration::from_secs(1800))}
         return Err(reason.into())
     }
-    if !status.success(){
-        return Err("The source did not offer a supported combined MP4, or the native engine failed. No file was saved.".into())
+    if !completed_exit(status.code(), &logs, media.is_file()){
+        return Err(failure_message(status.code(), &logs))
     }
     let mut file=File::open(&media).map_err(|_|"No eligible MP4 was returned by the source.")?;
     let bytes=file.metadata().map_err(|e|e.to_string())?.len();
@@ -165,6 +189,19 @@ mod tests{
         for u in ["https://www.youtube.com/playlist?list=abc","https://youtube.com.evil.test/watch?v=Abcdef12345","https://instagram.com/example/","https://127.0.0.1/","http://youtu.be/Abcdef12345"]{
             assert!(canonical_platform_url(u).is_err(),"{u}");
         }
+    }
+    #[test]
+    fn recognizes_completed_single_download_without_accepting_other_failures(){
+        let limit="[info] Maximum number of downloads reached, stopping due to --max-downloads";
+        assert!(completed_exit(Some(101),limit,true));
+        assert!(!completed_exit(Some(101),limit,false));
+        assert!(!completed_exit(Some(101),"unrelated failure",true));
+        assert!(!completed_exit(Some(1),limit,true));
+        assert!(!completed_exit(Some(101),&format!("{limit}\nERROR: HTTP Error 403"),true));
+        assert!(!completed_exit(Some(0),"HTTP Error 429",true));
+        assert!(!completed_exit(Some(0),"",false));
+        assert!(completed_exit(Some(0),"",true));
+        assert!(failure_message(Some(2),"no such option").contains("ENGINE_ARGUMENT_ERROR"));
     }
     #[test]
     fn deny_access_and_limit_retries(){
