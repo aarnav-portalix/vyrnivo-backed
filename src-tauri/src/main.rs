@@ -209,8 +209,9 @@ fn paste_media_url() -> Result<String, String> {
     Ok(text.to_owned())
 }
 
+mod platform;
 fn main() {
-    tauri::Builder::default().invoke_handler(tauri::generate_handler![convert_to_wav, discover, open_source, save_direct_media, paste_media_url]).run(tauri::generate_context!()).expect("Vyrnivo Desktop failed to start");
+    tauri::Builder::default().invoke_handler(tauri::generate_handler![convert_to_wav, discover, open_source, save_direct_media, paste_media_url, platform::save_platform_media]).run(tauri::generate_context!()).expect("Vyrnivo Desktop failed to start");
 }
 
 #[cfg(test)]
