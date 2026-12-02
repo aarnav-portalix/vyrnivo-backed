@@ -199,8 +199,18 @@ async fn save_direct_media(url: String, authorized: bool) -> Result<Option<Saved
     }).await.map_err(|e|e.to_string())?
 }
 
+#[tauri::command]
+fn paste_media_url() -> Result<String, String> {
+    let mut clipboard = arboard::Clipboard::new().map_err(|_| "Clipboard unavailable. Use Ctrl+V in the link field.")?;
+    let text = clipboard.get_text().map_err(|_| "Copy a media link first.")?;
+    let text = text.trim();
+    if text.len() > 4096 { return Err("Clipboard link is too long.".into()); }
+    safe_https(text)?;
+    Ok(text.to_owned())
+}
+
 fn main() {
-    tauri::Builder::default().invoke_handler(tauri::generate_handler![convert_to_wav, discover, open_source, save_direct_media]).run(tauri::generate_context!()).expect("Vyrnivo Desktop failed to start");
+    tauri::Builder::default().invoke_handler(tauri::generate_handler![convert_to_wav, discover, open_source, save_direct_media, paste_media_url]).run(tauri::generate_context!()).expect("Vyrnivo Desktop failed to start");
 }
 
 #[cfg(test)]
