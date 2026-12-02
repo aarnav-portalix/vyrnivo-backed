@@ -1,4 +1,4 @@
-# Vyrnivo Desktop 0.3.0 — Windows development preview
+# Vyrnivo Desktop 0.3.1 — Windows development preview
 
 The desktop app provides authorized single-video retrieval, direct-file saving, search through the existing Vyrnivo API, local WAV conversion, local history, and VYRON games.
 
@@ -13,3 +13,5 @@ Upstream source and licensing:
 - https://github.com/nodejs/node/tree/v22.23.5
 
 CI checks bundled binary hashes, runs native tests and packages the NSIS installer. This is an unsigned development preview, not a verified public release. Do not override operating-system security warnings. Review redistribution licenses and corresponding-source obligations before public release.
+
+Version 0.3.1 distinguishes the documented single-file limit exit (101) from extraction failures, requires an output file and expected completion message, preserves denial checks and file validation, and reports categorized engine errors with exit codes. Live platform retrieval is not yet verified.
