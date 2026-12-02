@@ -1,11 +1,15 @@
-# Vyrnivo Desktop 0.2.1 — Windows preview
+# Vyrnivo Desktop 0.3.0 — Windows development preview
 
-Native Tauri 2/React application, separate from the website. Compact desktop interface with Downloads, Discover, Convert, Library, VYRON, Settings and About. Native clipboard reading is invoked only when the user presses Paste. Reuses the Vyrnivo logo, original offline games and website policy viewer.
+The desktop app provides authorized single-video retrieval, direct-file saving, search through the existing Vyrnivo API, local WAV conversion, local history, and VYRON games.
 
-- Direct HTTPS media file saving requires user authorization confirmation. Social-platform pages/CDN domains, private network addresses, redirects, nonmedia responses and oversized files are rejected. The app does not extract YouTube or Instagram videos or work around rate limits.
-- Discover queries the existing Vyrnivo read-only search API, and results open in the normal browser on approved source domains.
-- WAV conversion stays on the device. Output files are saved to the chosen location, with overwrite protection.
-- Optional local history stores filename, size and date; clearing it does not delete files.
-- The nonfunctional Pro placeholder has been removed. Other conversion formats, platform extraction, mobile/macOS/Linux builds, code signing and runtime validation are pending.
+The Windows build packages the official pinned yt-dlp 2026.11.23 executable and Node.js 22.23.5 runtime with their license notices. The native retrieval command accepts individual YouTube videos/Shorts and Instagram video posts/Reels only when the user confirms the source and rights holder allow downloading. It requests one combined MP4, not separately merged adaptive formats. It does not import account cookies, bypass login/age restrictions, use alternate access routes, or retry source denials. The engine applies an age limit, single-job lock, source cooldown, 200 MB limit and bounded execution. It never sends media through Render. Local files are not overwritten.
 
-Windows CI compiles, runs native tests and bundles an unsigned NSIS installer. No website deployment is needed. Do not override operating-system security warnings.
+The app does not guarantee platform media access or a particular resolution. MP3/M4A/WebM export, separate-stream merging, signing, other operating systems, and real authorized platform-media end-to-end testing remain pending. YouTube and Instagram can refuse access; use their official export features for your own uploads when applicable.
+
+Upstream source and licensing:
+- https://github.com/yt-dlp/yt-dlp/tree/2026.11.23
+- https://github.com/yt-dlp/yt-dlp/releases/tag/2026.11.23
+- https://nodejs.org/en/blog/release/v22.23.5
+- https://github.com/nodejs/node/tree/v22.23.5
+
+CI checks bundled binary hashes, runs native tests and packages the NSIS installer. This is an unsigned development preview, not a verified public release. Do not override operating-system security warnings. Review redistribution licenses and corresponding-source obligations before public release.
