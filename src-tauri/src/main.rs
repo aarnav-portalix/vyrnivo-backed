@@ -64,13 +64,160 @@ async fn convert_to_wav() -> Result<Option<Conversion>, String> {
         convert(&input, &output).map(Some)
     }).await.map_err(|e| e.to_string())?
 }
+
+#[derive(Serialize)]
+struct SavedFile { name: String, bytes: u64 }
+
+fn safe_https(raw: &str) -> Result<reqwest::Url, String> {
+    let url = reqwest::Url::parse(raw).map_err(|_| "Enter a valid HTTPS URL.")?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() ||
+        url.port().is_some() || url.host_str().is_none() {
+        return Err("Only HTTPS links without credentials or custom ports are supported.".into());
+    }
+    Ok(url)
+}
+
+fn source_link(raw: &str) -> Result<reqwest::Url, String> {
+    let url = safe_https(raw)?;
+    match url.host_str().unwrap_or("") {
+        "youtube.com" | "www.youtube.com" | "m.youtube.com" | "youtu.be" | "music.youtube.com" |
+        "instagram.com" | "www.instagram.com" | "studio.youtube.com" | "takeout.google.com" |
+        "vyrnivo.net" | "www.vyrnivo.net" => Ok(url),
+        _ => Err("This link is not a supported source.".into())
+    }
+}
+
+#[tauri::command]
+fn open_source(url: String) -> Result<(), String> {
+    let target = source_link(&url)?;
+    open::that(target.as_str()).map_err(|e| e.to_string())
+}
+
+fn http_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(90))
+        .user_agent("Vyrnivo Desktop/0.2")
+        .build().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn discover(source: String, query: String, kind: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let query = query.trim();
+        if query.chars().count() < 2 || query.chars().count() > 200 { return Err("Enter a search of 2–200 characters.".into()); }
+        let (endpoint, kind) = match source.as_str() {
+            "youtube" => ("https://vyrnivo.net/api/search/youtube", match kind.as_str() {
+                "all" | "videos" | "shorts" => kind.as_str(), _ => "all"
+            }),
+            "instagram" => ("https://vyrnivo.net/api/search/instagram", "reels"),
+            _ => return Err("Unsupported search source.".into())
+        };
+        let response = http_client()?.get(endpoint).query(&[("q", query), ("kind", kind)])
+            .send().map_err(|_| "Vyrnivo discovery is currently unavailable.")?;
+        if !response.status().is_success() { return Err("Search is unavailable. Open the original platform instead.".into()); }
+        let bytes = std::io::Read::take(response, 2_000_001);
+        let data: serde_json::Value = serde_json::from_reader(bytes).map_err(|_| "Invalid search response.")?;
+        let items: Vec<_> = data["items"].as_array().into_iter().flatten().filter(|item| {
+            item["url"].as_str().and_then(|s| source_link(s).ok()).is_some()
+        }).take(40).cloned().collect();
+        Ok(serde_json::json!({"items":items,"notice":data["notice"]}))
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn direct_media_url(raw: &str) -> Result<(reqwest::Url, String), String> {
+    let url = safe_https(raw)?;
+    let host = url.host_str().unwrap_or("");
+    if host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') || host.ends_with(".local") ||
+        host.ends_with(".localhost") || host.ends_with(".internal") || host.ends_with(".lan") ||
+        ["youtube.com","youtu.be","googlevideo.com","youtube-nocookie.com","instagram.com","cdninstagram.com","fbcdn.net"].iter().any(|domain| host == *domain || host.ends_with(&format!(".{domain}"))) {
+        return Err("Use a direct media file from an authorized file host, not a social-platform page or restricted stream.".into());
+    }
+    let ext = url.path().rsplit('/').next().unwrap_or("").rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if !["mp4","webm","mov","mkv","mp3","m4a","aac","wav","flac","ogg","opus"].contains(&ext.as_str()) {
+        return Err("Enter a direct HTTPS media file URL ending in a supported audio or video extension.".into());
+    }
+    Ok((url, ext))
+}
+
+fn public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(a) => {
+            let [x,y,_,_] = a.octets();
+            !(a.is_private() || a.is_loopback() || a.is_link_local() || a.is_broadcast() ||
+              a.is_documentation() || a.is_unspecified() || a.is_multicast() ||
+              x == 0 || x >= 224 || (x == 100 && (64..=127).contains(&y)) ||
+              (x == 198 && (y == 18 || y == 19)))
+        },
+        std::net::IpAddr::V6(a) => {
+            if let Some(v4) = a.to_ipv4_mapped() { return public_ip(v4.into()); }
+            (a.segments()[0] & 0xe000) == 0x2000 && (a.segments()[0], a.segments()[1]) != (0x2001,0x0db8)
+        }
+    }
+}
+
+#[tauri::command]
+async fn save_direct_media(url: String, authorized: bool) -> Result<Option<SavedFile>, String> {
+    if !authorized { return Err("Confirm that you have permission to save this media.".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        use std::net::ToSocketAddrs;
+        let (url, ext) = direct_media_url(&url)?;
+        let host = url.host_str().ok_or("Invalid host.")?;
+        let addrs: Vec<_> = (host,443).to_socket_addrs().map_err(|_| "Could not resolve the media host.")?.collect();
+        if addrs.is_empty() || addrs.iter().any(|a| !public_ip(a.ip())) { return Err("Private or local media hosts are not supported.".into()); }
+        let default_name = format!("vyrnivo-media.{ext}");
+        let Some(output) = rfd::FileDialog::new().add_filter("Media file", &[ext.as_str()]).set_file_name(default_name).save_file() else { return Ok(None); };
+        if output.exists() || !output.extension().and_then(|e|e.to_str()).map(|e|e.eq_ignore_ascii_case(&ext)).unwrap_or(false) {
+            return Err("Choose a new filename with the original media extension.".into());
+        }
+        let client = reqwest::blocking::Client::builder().no_proxy().resolve_to_addrs(host,&addrs)
+            .redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(180)).user_agent("Vyrnivo Desktop/0.2")
+            .build().map_err(|e|e.to_string())?;
+        let mut response = client.get(url).send().map_err(|_| "Could not reach the media host.")?;
+        if !response.status().is_success() { return Err(format!("The source returned HTTP {}. No alternative access route was attempted.", response.status().as_u16())); }
+        let media_type = response.headers().get(reqwest::header::CONTENT_TYPE).and_then(|h| h.to_str().ok()).unwrap_or("");
+        if !media_type.starts_with("audio/") && !media_type.starts_with("video/") { return Err("The source did not return an audio or video file.".into()); }
+        const MAX: u64 = 200*1024*1024;
+        let expected = response.content_length();
+        if expected.is_some_and(|n| n > MAX) { return Err("File exceeds the 200 MB limit.".into()); }
+        let mut temp = tempfile::NamedTempFile::new_in(output.parent().ok_or("Invalid output folder.")?).map_err(|e|e.to_string())?;
+        let mut total = 0u64;
+        let mut buf = [0u8;65536];
+        loop {
+            let n = response.read(&mut buf).map_err(|_| "Media transfer interrupted.")?;
+            if n == 0 { break; }
+            total += n as u64;
+            if total > MAX { return Err("File exceeds the 200 MB limit.".into()); }
+            temp.write_all(&buf[..n]).map_err(|e|e.to_string())?;
+        }
+        if total == 0 || expected.is_some_and(|n| n != total) { return Err("The media file is empty or incomplete.".into()); }
+        temp.persist_noclobber(&output).map_err(|e|e.to_string())?;
+        Ok(Some(SavedFile {name:output.file_name().unwrap_or_default().to_string_lossy().into_owned(),bytes:total}))
+    }).await.map_err(|e|e.to_string())?
+}
+
 fn main() {
-    tauri::Builder::default().invoke_handler(tauri::generate_handler![convert_to_wav]).run(tauri::generate_context!()).expect("Vyrnivo Desktop failed to start");
+    tauri::Builder::default().invoke_handler(tauri::generate_handler![convert_to_wav, discover, open_source, save_direct_media]).run(tauri::generate_context!()).expect("Vyrnivo Desktop failed to start");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn validates_source_links_and_direct_media() {
+        assert!(source_link("https://www.youtube.com/watch?v=test").is_ok());
+        assert!(source_link("https://youtube.com.evil.test/").is_err());
+        assert!(direct_media_url("https://example.com/sample.mp4").is_ok());
+        assert!(direct_media_url("https://www.youtube.com/watch?v=test").is_err());
+        assert!(direct_media_url("https://127.0.0.1/sample.mp4").is_err());
+        assert!(direct_media_url("https://user:pass@example.com/sample.mp4").is_err());
+        assert!(!public_ip("192.168.1.1".parse().unwrap()));
+        assert!(!public_ip("::1".parse().unwrap()));
+        assert!(!public_ip("100.64.0.1".parse().unwrap()));
+    }
     #[test]
     fn converts_generated_audio_and_refuses_overwrite() {
         let dir = tempfile::tempdir().unwrap();
