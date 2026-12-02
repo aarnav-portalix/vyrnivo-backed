@@ -1,0 +1,5 @@
+# Vyrnivo Desktop 0.1.0 — Windows preview
+
+Separate native Tauri 2 / React application using Vyrnivo's original logo and dark purple theme. Local audio decoding and 16-bit PCM WAV export use Rust libraries; no separate FFmpeg install or server upload. This preview does not fetch online video links and does not solve YouTube rate limiting. It does not replace or deploy the website. Supported input codecs vary. The source file is never modified; output is capped at 512 MB and existing output files are not overwritten. Conversion uses files the user owns or has authorization to process.
+
+The Windows GitHub Actions job builds icons, tests conversion of a synthetic WAV, then bundles an NSIS installer. Download its artifact from the successful workflow run. This is an unsigned development preview, not an app-store release; do not override operating-system security warnings. Signing, reproducible dependency lockfiles, broader format support, runtime UI testing and other platform packages are pending.
