@@ -113,12 +113,33 @@ fn open_source(url: String) -> Result<(), String> {
     open::that(target.as_str()).map_err(|e| e.to_string())
 }
 
+fn discovery_url(source:&str,query:&str)->Result<String,String>{
+    let mut url=match source{
+        "youtube"=>reqwest::Url::parse("https://www.youtube.com/results"),
+        "instagram"=>reqwest::Url::parse("https://www.instagram.com/explore/search/keyword/"),
+        _=>return Err("Unsupported search source.".into())
+    }.map_err(|e|e.to_string())?;
+    url.query_pairs_mut().append_pair(if source=="youtube"{"search_query"}else{"q"},query);
+    Ok(url.into())
+}
+
 fn http_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
+        // Only follow an ordinary canonical-domain redirect for the same API
+        // path/query; never follow authentication or arbitrary redirects.
+        .redirect(reqwest::redirect::Policy::custom(|attempt|{
+            let Some(previous)=attempt.previous().last() else{return attempt.stop()};
+            let next=attempt.url();
+            if attempt.previous().len()<2 && next.scheme()=="https" &&
+                ["vyrnivo.net","www.vyrnivo.net"].contains(&next.host_str().unwrap_or("")) &&
+                next.path()==previous.path() && next.query()==previous.query() &&
+                next.username().is_empty() && next.password().is_none() && next.port().is_none(){
+                attempt.follow()
+            }else{attempt.stop()}
+        }))
         .connect_timeout(std::time::Duration::from_secs(10))
-        .timeout(std::time::Duration::from_secs(90))
-        .user_agent("Vyrnivo Desktop/0.2")
+        .timeout(std::time::Duration::from_secs(35))
+        .user_agent("Vyrnivo Desktop/0.4")
         .build().map_err(|e| e.to_string())
 }
 
@@ -127,6 +148,7 @@ async fn discover(source: String, query: String, kind: String) -> Result<serde_j
     tauri::async_runtime::spawn_blocking(move || {
         let query = query.trim();
         if query.chars().count() < 2 || query.chars().count() > 200 { return Err("Enter a search of 2–200 characters.".into()); }
+        let search_url=discovery_url(&source,query)?;
         let (endpoint, kind) = match source.as_str() {
             "youtube" => ("https://vyrnivo.net/api/search/youtube", match kind.as_str() {
                 "all" | "videos" | "shorts" => kind.as_str(), _ => "all"
@@ -134,15 +156,41 @@ async fn discover(source: String, query: String, kind: String) -> Result<serde_j
             "instagram" => ("https://vyrnivo.net/api/search/instagram", "reels"),
             _ => return Err("Unsupported search source.".into())
         };
-        let response = http_client()?.get(endpoint).query(&[("q", query), ("kind", kind)])
-            .send().map_err(|_| "Vyrnivo discovery is currently unavailable.")?;
-        if !response.status().is_success() { return Err("Search is unavailable. Open the original platform instead.".into()); }
-        let bytes = std::io::Read::take(response, 2_000_001);
-        let data: serde_json::Value = serde_json::from_reader(bytes).map_err(|_| "Invalid search response.")?;
-        let items: Vec<_> = data["items"].as_array().into_iter().flatten().filter(|item| {
-            item["url"].as_str().and_then(|s| source_link(s).ok()).is_some()
+        // Direct links do not require the remote index. This identifies a
+        // supplied URL, not a promise that the media is accessible.
+        if let Ok((url,index))=platform::canonical_platform_url(query){
+            if (source=="instagram"&&index==1)||(source=="youtube"&&index==0){
+                return Ok(serde_json::json!({"items":[{"id":url,"url":url,"title":if index==1{"Instagram video link"}else{"YouTube video link"},"kind":"direct-link","creator":"Link you entered"}],"searchUrl":search_url,"notice":"Exact link entered. Availability is checked when you request an authorized download."}));
+            }
+        }
+        let empty=|notice:String|serde_json::json!({"items":[],"searchUrl":search_url,"notice":notice});
+        let client=http_client()?;
+        let response=match client.get(endpoint).query(&[("q",query),("kind",kind)]).send(){
+            Ok(r)=>r,
+            Err(_)=>return Ok(empty("Vyrnivo search could not connect. Open the original platform to search the same term.".into()))
+        };
+        if !response.status().is_success(){
+            return Ok(empty(format!("Search service returned HTTP {}. Open the original platform for this search.",response.status().as_u16())));
+        }
+        let bytes=std::io::Read::take(response,2_000_001);
+        let data:serde_json::Value=match serde_json::from_reader(bytes){
+            Ok(d)=>d,Err(_)=>return Ok(empty("Search service returned an invalid response.".into()))
+        };
+        let mut seen=std::collections::HashSet::new();
+        let items:Vec<_>=data["items"].as_array().into_iter().flatten().filter(|item|{
+            let Some(raw)=item["url"].as_str() else{return false};
+            let Ok(u)=source_link(raw) else{return false};
+            let host=u.host_str().unwrap_or("");
+            let correct=if source=="instagram"{["instagram.com","www.instagram.com"].contains(&host)}
+                else{["youtube.com","www.youtube.com","m.youtube.com","youtu.be","music.youtube.com"].contains(&host)};
+            correct&&seen.insert(u.to_string())
         }).take(40).cloned().collect();
-        Ok(serde_json::json!({"items":items,"notice":data["notice"]}))
+        let notice=data["notice"].as_str().unwrap_or(if items.is_empty(){"No indexed results. Open the original platform to search."}else{"Public search listings. Availability may vary."});
+        let original=data["searchUrl"].as_str().and_then(|s|source_link(s).ok()).filter(|u|{
+            if source=="instagram"{["instagram.com","www.instagram.com"].contains(&u.host_str().unwrap_or(""))}
+            else{["youtube.com","www.youtube.com","m.youtube.com","youtu.be"].contains(&u.host_str().unwrap_or(""))}
+        }).map(|u|u.to_string()).unwrap_or(search_url);
+        Ok(serde_json::json!({"items":items,"notice":notice,"searchUrl":original}))
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -237,6 +285,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn discovery_preserves_original_query(){
+        let ig=discovery_url("instagram","Roblox Rivals").unwrap();
+        let url=reqwest::Url::parse(&ig).unwrap();
+        assert_eq!(url.host_str(),Some("www.instagram.com"));
+        assert!(url.query_pairs().any(|(k,v)|k=="q"&&v=="Roblox Rivals"));
+        assert!(discovery_url("other","test").is_err());
+    }
     #[test]
     fn validates_source_links_and_direct_media() {
         assert!(source_link("https://www.youtube.com/watch?v=test").is_ok());
