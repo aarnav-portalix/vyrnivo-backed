@@ -1,7 +1,7 @@
 // Keyless, best-effort search of publicly indexed Instagram Reel pages.
 // This never claims access to Instagram's private search API.
 const cache=new Map();
-const decode=s=>s.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&#(\d+);/g,(_,n)=>String.fromCodePoint(Number(n)));
+const decode=s=>s.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&#(\d+);/g,(_,n)=>(Number(n)<=0x10ffff?String.fromCodePoint(Number(n)):''));
 const getReel=url=>{try{const u=new URL(decode(url.trim()));const id=u.pathname.match(/^\/(?:reel|reels)\/([A-Za-z0-9_-]{6,30})\/?$/)?.[1];return u.protocol==='https:'&&['instagram.com','www.instagram.com'].includes(u.hostname)&&id?{id,url:'https://www.instagram.com/reel/'+id+'/'}:null}catch{return null}};
 export function parseIndexRss(xml){
  const items=[],seen=new Set();
@@ -37,11 +37,13 @@ export async function indexedInstagram(request,{fetcher=fetch,now=Date.now}={}){
   u.searchParams.set('q',term);
   u.searchParams.set('format','rss');
   const r=await fetcher(u.href,{redirect:'error',headers:{Accept:'application/rss+xml,application/xml'},signal:AbortSignal.timeout(6500)});
-  if(!r.ok)return [];
+  if(!r.ok)throw Error('INDEX_HTTP_'+r.status);
   const xml=(await r.text()).slice(0,1_500_000);
-  if(!xml.includes('<rss')&&!xml.includes('<item'))return [];
+  if(!/<rss\b|<item\b/i.test(xml))throw Error('INDEX_INVALID_RESPONSE');
   return parseIndexRss(xml);
  }));
+ const available=responses.filter(r=>r.status==='fulfilled').length;
+ if(!available)return Response.json({items:[],query:q,notice:'Public search index unavailable.',diagnostics:{availableProviders:0}},{status:503});
  const seen=new Set(),items=[];
  for(const response of responses){
   if(response.status!=='fulfilled')continue;
@@ -50,7 +52,7 @@ export async function indexedInstagram(request,{fetcher=fetch,now=Date.now}={}){
    seen.add(item.id);items.push(item);
   }
  }
- const data={items:items.slice(0,24),query:q,notice:items.length?'Publicly indexed Reels; availability may vary.':'No publicly indexed Reel matches found.'};
+ const data={items:items.slice(0,24),query:q,diagnostics:{availableProviders:available},notice:items.length?'Publicly indexed Reels; availability may vary.':'No publicly indexed Reel matches found.'};
  if(cache.size>120)cache.clear();
  cache.set(key,{time:now(),data});
  return Response.json(data);
