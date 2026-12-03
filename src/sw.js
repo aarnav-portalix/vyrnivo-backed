@@ -1,8 +1,8 @@
 /* Offline app shell only. Never cache user links, API responses, or media files. */
-const CACHE='vyrnivo-shell-v2';
-const ASSETS=['/','/app.css','/app.js','/favicon.svg','/manifest.webmanifest'];
+const CACHE='vyrnivo-shell-v3';
+const ASSETS=['/','/app.css','/app.js','/favicon.svg','/manifest.webmanifest','/icon-180.png','/icon-192.png','/icon-512.png'];
 self.addEventListener('install',event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS)).then(()=>self.skipWaiting()))});
-self.addEventListener('activate',event=>{event.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)))),self.clients.claim()]))});
+self.addEventListener('activate',event=>{event.waitUntil(Promise.all([caches.keys().then(keys=>Promise.all(keys.filter(key=>key.startsWith('vyrnivo-shell-')&&key!==CACHE).map(key=>caches.delete(key)))),self.clients.claim()]))});
 self.addEventListener('fetch',event=>{
  const request=event.request;
  if(request.method!=='GET')return;
