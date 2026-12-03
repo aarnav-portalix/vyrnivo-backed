@@ -19,7 +19,7 @@ export function validate(input){
  if(h==='youtu.be')allowed=/^\/[\w-]{11}$/.test(u.pathname);
  if(['youtube.com','m.youtube.com','music.youtube.com'].includes(h))allowed=(u.pathname==='/watch'&&/^[\w-]{11}$/.test(u.searchParams.get('v')||''))||/^\/(shorts|live)\/[\w-]{11}\/?$/.test(u.pathname);
  if(h==='youtube-nocookie.com')allowed=/^\/embed\/[\w-]{11}\/?$/.test(u.pathname);
- if(h==='instagram.com')allowed=/^\/(reel|p|tv)\/[\w-]{6,30}\/?$/.test(u.pathname);
+ if(h==='instagram.com')allowed=/^\/(reel|reels|p|tv)\/[\w-]{6,30}\/?$/.test(u.pathname);
  if(!allowed)throw Error('Paste a single YouTube video or public Instagram Reel/post link.');
  if(input.suggestedTitle!==undefined&&(typeof input.suggestedTitle!=='string'||input.suggestedTitle.length>240))throw Error('Invalid media title.');
  const modes=['Video + audio','Video only','Audio only'];if(!modes.includes(input.mode))throw Error('Choose a valid format.');
@@ -31,22 +31,20 @@ export function validate(input){
   if(['WAV','Original audio'].includes(input.container)&&audioBitrate!=='Source')throw Error('WAV and original audio use their native quality; choose Source.');
  }else if(input.audioBitrate!==undefined)throw Error('Audio quality can only be selected for audio files.');
  const containers=input.mode==='Audio only'?['Original audio','MP3','M4A','WAV']:['MP4','WebM','MKV'];if(!containers.includes(input.container))throw Error('Choose a valid file type.');
+ if(h==='instagram.com'&&u.pathname.startsWith('/reels/'))u.pathname=u.pathname.replace('/reels/','/reel/');
  return {...input,url:u.href,height:heights[input.quality],audioBitrate:input.mode==='Audio only'?audioBitrate:undefined,suggestedTitle:safeMediaTitle(input.suggestedTitle)};
 }
-export function argumentsFor(input,dir){const x=validate(input);const filter=x.height?'[height<='+x.height+']':'';const ext=x.container.toLowerCase();
- // Prefer streams that fit the requested container without transcoding.
- // Keep a format fallback for sources that do not offer those streams.
- const video=(extension)=>'bestvideo[ext='+extension+']'+filter;
- const audio=(extension)=>'bestaudio[ext='+extension+']';
+export function argumentsFor(input,dir){const x=validate(input);const ext=x.container.toLowerCase();
+ // Sort by the shorter edge so portrait media is treated like landscape.
+ // Prefer genuine resolution over codec for MP4 and retain WebM compatibility.
  let format;
  if(x.mode==='Audio only')format='bestaudio/best';
- else if(x.mode==='Video only')format=ext==='mkv'?'bestvideo'+filter:video(ext)+'/bestvideo'+filter;
- else if(ext==='mp4'){const combined='best[ext=mp4]'+filter;const separate=video('mp4')+'+'+audio('m4a');const isInstagram=new URL(x.url).hostname.replace(/^www\./,'')==='instagram.com';format=isInstagram?'best[height<=?'+(x.height||2160)+']/bestvideo*[height<=?'+(x.height||2160)+']+bestaudio/best':separate+'/'+combined+'/bestvideo'+filter+'+bestaudio/best'+filter}
- else if(ext==='webm')format=video('webm')+'+'+audio('webm')+'/best[ext=webm]'+filter+'/bestvideo'+filter+'+bestaudio/best'+filter;
- else format='bestvideo'+filter+'+bestaudio/best'+filter;
- const a=['-m','yt_dlp','--ignore-config','--no-playlist','--newline','--progress-template','download:%(progress._percent_str)s|%(progress._eta_str)s|%(progress.speed)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s','--print','after_move:VYRNIVO_MEDIA_TITLE:%(title)s','--socket-timeout','8','--extractor-retries','2','--retries','2','--fragment-retries','2','--concurrent-fragments',isYouTubeSource(x.url)?'1':'6','--max-filesize','200M','--match-filter','duration <=? 1800','--js-runtimes','node','-f',format,'-o',join(dir,'media.%(ext)s')];
+ else if(x.mode==='Video only')format=ext==='webm'?'bestvideo[ext=webm]':'bestvideo';
+ else if(ext==='webm')format='bestvideo*[ext=webm]+bestaudio[ext=webm]/best[ext=webm]';
+ else format='bestvideo*+bestaudio/best';
+ const a=['-m','yt_dlp','--ignore-config','--no-cookies','--no-cookies-from-browser','--age-limit','17','--no-playlist','--newline','--progress-template','download:%(progress._percent_str)s|%(progress._eta_str)s|%(progress.speed)s|%(progress.downloaded_bytes)s|%(progress.total_bytes)s','--print','after_move:VYRNIVO_MEDIA_TITLE:%(title)s','--socket-timeout','8','--extractor-retries','2','--retries','2','--fragment-retries','2','--concurrent-fragments',isYouTubeSource(x.url)?'1':'6','--max-filesize','200M','--match-filter','duration <=? 1800','--js-runtimes','node','-f',format,'-o',join(dir,'media.%(ext)s')];
  if(x.mode==='Audio only'){a.push('-x');if(x.container!=='Original audio')a.push('--audio-format',x.container.toLowerCase(),'--audio-quality',x.audioBitrate==='Source'?'0':x.audioBitrate.split(' ')[0]+'K')}
- else a.push('--merge-output-format',x.container.toLowerCase(),'--remux-video',x.container.toLowerCase());
+ else a.push('--format-sort-force','--format-sort',(x.height?'res:'+x.height:'res')+',fps,vbr,br,vcodec:h264,acodec:aac','--merge-output-format',x.container.toLowerCase(),'--remux-video',x.container.toLowerCase());
  // Pace authorized requests to avoid excessive upstream load; this cannot lift an existing block.
  if(isYouTubeSource(x.url))a.push('--sleep-requests','0.75','--sleep-interval','5');
  a.push('--',x.url);return a;
