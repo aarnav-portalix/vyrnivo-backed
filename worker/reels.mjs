@@ -22,8 +22,6 @@ export async function findReels(request,{searchIndex=indexedInstagram,searchSear
  const query=url.searchParams.get('q')?.trim()||'';
  if(query.length<2||query.length>200)return Response.json({error:'Enter a topic or public Reel URL (2–200 characters).'},{status:400});
  const searchUrl=nativeInstagramSearchUrl(query);
- const official=await officialInstagramSearch(request,{accountId:instagramAccountId,token:instagramAccessToken});
- if(official)return official;
  const direct=canonical({url:query,title:'Instagram Reel',creator:'Public Reel',source:'Exact link entered'});
  // A single Instagram handle is an account lookup, not a Reel topic.
  if(/^@[A-Za-z0-9._]{1,30}$/.test(query))return searchCreators(
@@ -31,6 +29,10 @@ export async function findReels(request,{searchIndex=indexedInstagram,searchSear
  );
  if(direct)return Response.json({items:[{...direct,matchType:'direct-link'}],kind:'reels',query,searchUrl,
   notice:'This is the exact Reel link you entered. Its availability is controlled by Instagram.'});
+ const official=await officialInstagramSearch(request,{accountId:instagramAccountId,token:instagramAccessToken});
+ // A public index is an independent discovery source, not a way to access
+ // private Instagram content. Preserve successful official results.
+ if(official?.ok){try{const d=await official.clone().json();if(d.items?.length)return official}catch{}}
  const key=String(base||'')+'|'+query.toLocaleLowerCase();
  const hit=cache.get(key);
  if(hit&&now()-hit.time<(hit.data.items.length?120000:20000))return Response.json(hit.data);
@@ -57,6 +59,7 @@ export async function findReels(request,{searchIndex=indexedInstagram,searchSear
   matchType:'public-index',notice:matched.length?
    'Matching publicly indexed Reel links. These are not Instagram live search results; open a Reel to confirm it is still available.':
    items.length?'Public search returned '+items.length+' Reel link(s), but none could be matched reliably to your keywords. Try a shorter topic or open Instagram search.':availableSources?'Public indexes returned no Reel links for this search. Try a different phrase or open Instagram search.':'Public search providers could not be reached. Open Instagram search for live results.'};
+ if(!availableSources)return Response.json(data,{status:503,headers:{'cache-control':'no-store'}});
  if(cache.size>100)cache.clear();
  cache.set(key,{time:now(),data});
  return Response.json(data,{headers:{'cache-control':'no-store'}});

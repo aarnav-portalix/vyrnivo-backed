@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Vyrnivo Desktop",
+  "version": "0.4.3",
+  "identifier": "net.vyrnivo.desktop",
+  "build": {
+    "beforeBuildCommand": "node desktop/build.cjs",
+    "frontendDist": "../desktop-dist"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "title": "Vyrnivo Desktop",
+        "width": 1100,
+        "height": 780,
+        "minWidth": 540,
+        "minHeight": 540
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "engine/": "engine/"
+    }
+  }
+}
