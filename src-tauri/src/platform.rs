@@ -249,6 +249,38 @@ pub(crate) async fn save_platform_media(app:AppHandle,url:String,authorized:bool
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn bundled_engine_selects_hd_from_offline_fixture(){
+        // Exercise the actual packaged executable instead of merely checking
+        // argument strings. Synthetic metadata; no platform network calls.
+        let engine=Path::new(env!("CARGO_MANIFEST_DIR")).join("engine");
+        let exe=engine.join("yt-dlp.exe");
+        let node=engine.join("node.exe");
+        let ffmpeg=engine.join("ffmpeg.exe");
+        assert!(exe.is_file()&&node.is_file()&&ffmpeg.is_file(),"Prepare bundled engine before native tests");
+        let work=tempfile::tempdir().unwrap();
+        let fixture=work.path().join("synthetic.info.json");
+        let data=serde_json::json!({
+            "id":"synthetic", "title":"VXE offline fixture", "extractor":"generic",
+            "extractor_key":"Generic", "webpage_url":"https://example.invalid/fixture",
+            "duration":2.0,"is_live":false,"age_limit":0,
+            "formats":[
+                {"format_id":"combined360","url":"https://example.invalid/360.mp4","ext":"mp4","protocol":"https","width":360,"height":640,"fps":30,"vcodec":"avc1.42001e","acodec":"mp4a.40.2","tbr":600},
+                {"format_id":"video1080","url":"https://example.invalid/1080.mp4","ext":"mp4","protocol":"https","width":1080,"height":1920,"fps":30,"vcodec":"avc1.640028","acodec":"none","vbr":4000},
+                {"format_id":"audio","url":"https://example.invalid/audio.m4a","ext":"m4a","protocol":"https","vcodec":"none","acodec":"mp4a.40.2","abr":128}
+            ]
+        });
+        fs::write(&fixture,serde_json::to_vec(&data).unwrap()).unwrap();
+        for (quality,expected) in [(0,"video1080+audio"),(1080,"video1080+audio"),(1,"combined360")]{
+            let mut args=arguments("https://www.youtube.com/watch?v=Abcdef12345",&node,&ffmpeg,&work.path().join("media.%(ext)s"),quality,0);
+            args.pop();args.pop(); // remove -- and external URL; use local metadata
+            let out=Command::new(&exe).args(args).args(["--simulate","--no-check-formats","--print","%(format_id)s","--load-info-json"]).arg(&fixture).current_dir(work.path()).output().unwrap();
+            let stdout=String::from_utf8_lossy(&out.stdout);
+            let stderr=String::from_utf8_lossy(&out.stderr);
+            assert!(matches!(out.status.code(),Some(0)|Some(101))&&stdout.lines().any(|s|s.trim()==expected),"Expected {expected}, stdout={stdout}, stderr={stderr}");
+        }
+    }
     #[test]
     fn individual_media_links_only(){
         assert_eq!(canonical_platform_url("https://youtu.be/Abcdef12345?si=abc").unwrap().0,"https://www.youtube.com/watch?v=Abcdef12345");
