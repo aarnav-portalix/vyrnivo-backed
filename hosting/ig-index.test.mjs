@@ -18,10 +18,21 @@ test('keyword search works without API key on a valid indexed response',async()=
  await indexedInstagram(req,{fetcher:f});
  assert.ok(calls>=1&&calls<=5);
 });
-test('blocked index degrades to an honest empty result',async()=>{
+test('blocked index reports an unavailable provider without inventing matches',async()=>{
  const req=new Request('https://app.test/api/search/instagram?q=blocked-search-vyrnivo');
  const r=await indexedInstagram(req,{fetcher:async()=>new Response('blocked',{status:403})});
+ assert.equal(r.status,503);
+ const data=await r.json();
+ assert.deepEqual(data.items,[]);
+ assert.equal(data.diagnostics.availableProviders,0);
+ assert.match(data.notice,/Public search index unavailable/i);
+});
+test('a reachable index with no matching Reels remains a successful empty search',async()=>{
+ const req=new Request('https://app.test/api/search/instagram?q=empty-index-vyrnivo');
+ const r=await indexedInstagram(req,{fetcher:async()=>new Response('<rss><channel></channel></rss>',{status:200})});
  assert.equal(r.status,200);
- const data=await r.json();assert.equal(data.items.length,0);
+ const data=await r.json();
+ assert.deepEqual(data.items,[]);
+ assert.ok(data.diagnostics.availableProviders>0);
  assert.match(data.notice,/No publicly indexed Reel matches/i);
 });
