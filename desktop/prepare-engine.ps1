@@ -33,3 +33,28 @@ if ($LASTEXITCODE -ne 0 -or $actualYt -ne $ytVersion) { throw "Unexpected yt-dlp
 $actualNode = (& $nodeExe --version | Out-String).Trim()
 if ($LASTEXITCODE -ne 0 -or $actualNode -ne "v$nodeVersion") { throw "Unexpected Node version: $actualNode" }
 Write-Host "Verified native engine versions: yt-dlp $actualYt; Node.js $actualNode"
+
+# Pin the Windows essentials build to the checksum in Microsoft's WinGet manifest.
+$ffVersion = '8.1.1'
+$ffArchiveName = "ffmpeg-$ffVersion-essentials_build.zip"
+$ffArchive = Join-Path $env:RUNNER_TEMP $ffArchiveName
+$ffExtract = Join-Path $env:RUNNER_TEMP 'vyrnivo-ffmpeg'
+Get-VerifiedFile "https://github.com/GyanD/codexffmpeg/releases/download/$ffVersion/$ffArchiveName" $ffArchive '6F58CE889F59C311410F7D2B18895B33C03456463486F3B1EBC93D97A0F54541'
+Expand-Archive -LiteralPath $ffArchive -DestinationPath $ffExtract -Force
+$ffRoot = Join-Path $ffExtract "ffmpeg-$ffVersion-essentials_build"
+foreach ($binary in @('ffmpeg.exe','ffprobe.exe')) {
+    Copy-Item -LiteralPath (Join-Path $ffRoot "bin/$binary") -Destination (Join-Path $engine $binary) -Force
+    $versionLine = (& (Join-Path $engine $binary) -version | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0 -or $versionLine -notmatch "version $([regex]::Escape($ffVersion))") { throw "Unexpected $binary version: $versionLine" }
+    Write-Host $versionLine
+}
+Copy-Item -LiteralPath (Join-Path $ffRoot 'LICENSE') -Destination (Join-Path $engine 'ffmpeg-LICENSE.txt') -Force
+@"
+FFmpeg $ffVersion essentials Windows build by Gyan (GPL).
+Binary release: https://github.com/GyanD/codexffmpeg/releases/tag/$ffVersion
+Corresponding source information: https://www.gyan.dev/ffmpeg/builds/
+FFmpeg upstream source: https://ffmpeg.org/releases/ffmpeg-$ffVersion.tar.xz
+The public release must provide the complete corresponding source and applicable notices for bundled components.
+"@ | Set-Content -LiteralPath (Join-Path $engine 'ffmpeg-SOURCE.txt')
+Remove-Item -LiteralPath $ffArchive -Force
+Remove-Item -LiteralPath $ffExtract -Recurse -Force
