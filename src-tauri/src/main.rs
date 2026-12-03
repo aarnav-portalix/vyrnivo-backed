@@ -54,14 +54,34 @@ fn convert(input: &Path, output: &Path) -> Result<Conversion, String> {
     Ok(Conversion { name: output.file_name().unwrap_or_default().to_string_lossy().into_owned(), sample_rate: signature.0, channels: signature.1, bytes })
 }
 
+// Copy a fully prepared file atomically to its chosen destination, without
+// clobbering existing files even if the destination appears during the copy.
+fn copy_validated(source:&Path,output:&Path,expected:u64)->Result<(),String>{
+    if expected==0{return Err("No completed file to save.".into())}
+    if output.exists(){return Err("Choose a new filename. Existing files are not overwritten.".into())}
+    let parent=output.parent().ok_or("Invalid save folder.")?;
+    let mut temp=tempfile::NamedTempFile::new_in(parent).map_err(|e|e.to_string())?;
+    let mut input=File::open(source).map_err(|e|e.to_string())?;
+    let bytes=std::io::copy(&mut input,&mut temp).map_err(|e|e.to_string())?;
+    if bytes!=expected{return Err("The local save was incomplete.".into())}
+    temp.as_file().sync_all().map_err(|e|e.to_string())?;
+    temp.persist_noclobber(output).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
 #[tauri::command]
 async fn convert_to_wav() -> Result<Option<Conversion>, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let Some(input) = rfd::FileDialog::new().add_filter("Media files", &["mp3","m4a","aac","wav","flac","ogg","mp4","mkv","webm"]).pick_file() else { return Ok(None); };
         let default_name = format!("{}.wav", input.file_stem().unwrap_or_default().to_string_lossy());
-        let Some(output) = rfd::FileDialog::new().add_filter("WAV audio", &["wav"]).set_file_name(default_name).save_file() else { return Ok(None); };
+        let work=tempfile::tempdir().map_err(|e|e.to_string())?;
+        let prepared=work.path().join("converted.wav");
+        let mut result=convert(&input,&prepared)?;
+        let Some(output) = rfd::FileDialog::new().set_title("Conversion complete — Save WAV").add_filter("WAV audio", &["wav"]).set_file_name(default_name).save_file() else { return Ok(None); };
         if output.extension().and_then(|e| e.to_str()).map(|e| !e.eq_ignore_ascii_case("wav")).unwrap_or(true) { return Err("Save the output with a .wav extension.".into()); }
-        convert(&input, &output).map(Some)
+        copy_validated(&prepared,&output,result.bytes)?;
+        result.name=output.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Ok(Some(result))
     }).await.map_err(|e| e.to_string())?
 }
 
@@ -167,11 +187,6 @@ async fn save_direct_media(url: String, authorized: bool) -> Result<Option<Saved
         let host = url.host_str().ok_or("Invalid host.")?;
         let addrs: Vec<_> = (host,443).to_socket_addrs().map_err(|_| "Could not resolve the media host.")?.collect();
         if addrs.is_empty() || addrs.iter().any(|a| !public_ip(a.ip())) { return Err("Private or local media hosts are not supported.".into()); }
-        let default_name = format!("vyrnivo-media.{ext}");
-        let Some(output) = rfd::FileDialog::new().add_filter("Media file", &[ext.as_str()]).set_file_name(default_name).save_file() else { return Ok(None); };
-        if output.exists() || !output.extension().and_then(|e|e.to_str()).map(|e|e.eq_ignore_ascii_case(&ext)).unwrap_or(false) {
-            return Err("Choose a new filename with the original media extension.".into());
-        }
         let client = reqwest::blocking::Client::builder().no_proxy().resolve_to_addrs(host,&addrs)
             .redirect(reqwest::redirect::Policy::none()).connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_secs(180)).user_agent("Vyrnivo Desktop/0.2")
@@ -183,7 +198,7 @@ async fn save_direct_media(url: String, authorized: bool) -> Result<Option<Saved
         const MAX: u64 = 200*1024*1024;
         let expected = response.content_length();
         if expected.is_some_and(|n| n > MAX) { return Err("File exceeds the 200 MB limit.".into()); }
-        let mut temp = tempfile::NamedTempFile::new_in(output.parent().ok_or("Invalid output folder.")?).map_err(|e|e.to_string())?;
+        let mut temp = tempfile::NamedTempFile::new().map_err(|e|e.to_string())?;
         let mut total = 0u64;
         let mut buf = [0u8;65536];
         loop {
@@ -194,7 +209,12 @@ async fn save_direct_media(url: String, authorized: bool) -> Result<Option<Saved
             temp.write_all(&buf[..n]).map_err(|e|e.to_string())?;
         }
         if total == 0 || expected.is_some_and(|n| n != total) { return Err("The media file is empty or incomplete.".into()); }
-        temp.persist_noclobber(&output).map_err(|e|e.to_string())?;
+        let default_name = format!("vyrnivo-media.{ext}");
+        let Some(output) = rfd::FileDialog::new().set_title("Download complete — Save media").add_filter("Media file", &[ext.as_str()]).set_file_name(default_name).save_file() else { return Ok(None); };
+        if output.exists() || !output.extension().and_then(|e|e.to_str()).map(|e|e.eq_ignore_ascii_case(&ext)).unwrap_or(false) {
+            return Err("Choose a new filename with the original media extension.".into());
+        }
+        copy_validated(temp.path(),&output,total)?;
         Ok(Some(SavedFile {name:output.file_name().unwrap_or_default().to_string_lossy().into_owned(),bytes:total}))
     }).await.map_err(|e|e.to_string())?
 }
@@ -228,6 +248,16 @@ mod tests {
         assert!(!public_ip("192.168.1.1".parse().unwrap()));
         assert!(!public_ip("::1".parse().unwrap()));
         assert!(!public_ip("100.64.0.1".parse().unwrap()));
+    }
+    #[test]
+    fn saves_only_complete_prepared_files_without_overwrite(){
+        let dir=tempfile::tempdir().unwrap();
+        let source=dir.path().join("prepared");let target=dir.path().join("saved");
+        std::fs::write(&source,b"prepared media").unwrap();
+        assert!(copy_validated(&source,&target,999).is_err());assert!(!target.exists());
+        copy_validated(&source,&target,14).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(),b"prepared media");
+        assert!(copy_validated(&source,&target,14).is_err());
     }
     #[test]
     fn converts_generated_audio_and_refuses_overwrite() {
