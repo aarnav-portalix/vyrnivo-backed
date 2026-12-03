@@ -39,7 +39,7 @@ pub(crate) fn canonical_platform_url(raw:&str)->Result<(String,usize),String>{
 
 fn quality_sort(quality:u32)->Result<String,String>{
     match quality {
-        0=>Ok("res,fps,vbr,br,vcodec:h264,acodec:aac".into()),
+        0|1=>Ok("res,fps,vbr,br,vcodec:h264,acodec:aac".into()),
         720|1080=>Ok(format!("res:{quality},fps,vbr,br,vcodec:h264,acodec:aac")),
         _=>Err("Choose Best available, 720p or 1080p.".into())
     }
@@ -67,7 +67,7 @@ fn arguments(url:&str,node:&Path,ffmpeg:&Path,output:&Path,quality:u32,source:us
     args.push(runtime);
     // Use the documented resolution sorter, rather than excluding streams
     // with hard dimension filters (which reject some portrait/aspect ratios).
-    let formats=if source==1{"bv*+ba/b/bv"}else{"bv*+ba/b"};
+    let formats=if quality==1{if source==1{"b[ext=mp4][vcodec!=none]/bv[ext=mp4]"}else{"b[ext=mp4][vcodec!=none][acodec!=none]"}}else if source==1{"bv*+ba/b/bv"}else{"bv*+ba/b"};
     args.extend(["--ffmpeg-location"].iter().map(|v|std::ffi::OsString::from(*v)));
     args.push(ffmpeg.as_os_str().to_owned());
     args.push("--format".into());
@@ -76,9 +76,11 @@ fn arguments(url:&str,node:&Path,ffmpeg:&Path,output:&Path,quality:u32,source:us
     args.push("--format-sort".into());
     args.push(quality_sort(quality).expect("validated quality").into());
     args.push("--no-simulate".into());
-    args.push("--print-to-file".into());
-    args.push("before_dl:%(formats.:.{width,height,vcodec})j".into());
-    args.push(output.with_file_name("format-summary.jsonl").into_os_string());
+    if quality!=1{
+        args.push("--print-to-file".into());
+        args.push("before_dl:%(formats.:.{width,height,vcodec})j".into());
+        args.push(output.with_file_name("format-summary.jsonl").into_os_string());
+    }
     args.extend(["--merge-output-format","mp4","--remux-video","mp4","--playlist-items","1","--no-progress","--no-warnings","--output"].iter().map(|v|std::ffi::OsString::from(*v)));
     args.push(output.as_os_str().to_owned());
     args.push("--".into());
@@ -117,6 +119,8 @@ fn failure_message(code:Option<i32>,logs:&str)->String{
     let s=logs.to_ascii_lowercase();
     let reason=if s.contains("no such option")||s.contains("unrecognized arguments")||s.contains("invalid option"){
         "ENGINE_ARGUMENT_ERROR: The packaged engine rejected its configuration."
+    }else if s.contains("ffmpeg")&&(s.contains("conversion failed")||s.contains("error")||s.contains("not found")){
+        "VXE_MERGE_FAILED: The media could not be merged or remuxed. No file was saved."
     }else if s.contains("requested format is not available")||s.contains("no video formats")||s.contains("no formats"){
         "FORMAT_UNAVAILABLE: The source did not offer a compatible MP4 or separate video/audio streams."
     }else if s.contains("timed out")||s.contains("connection reset")||s.contains("certificate verify failed")||s.contains("unable to resolve"){
@@ -226,7 +230,7 @@ pub(crate) async fn save_platform_media(app:AppHandle,url:String,authorized:bool
         let (info,reported_max_quality)=run_engine(&exe,&node,&ffmpeg,&probe,&url,source,quality,work.path())?;
         let media=work.path().join("media.mp4");
         let actual=info.width.min(info.height);
-        if quality>0 && actual<quality{
+        if quality>1 && actual<quality{
             let detail=reported_max_quality.map(|n|format!("The source reported up to {n}p. ")).unwrap_or_default();
             let choice=rfd::MessageDialog::new().set_level(rfd::MessageLevel::Warning).set_title("Requested quality unavailable")
                 .set_description(format!("Requested {quality}p; prepared {actual}p ({} × {}). {detail}Save this lower-resolution file instead?",info.width,info.height))
@@ -285,6 +289,11 @@ mod tests{
         let ig=arguments("https://www.instagram.com/reel/ABC123/",Path::new("node.exe"),Path::new("ffmpeg.exe"),Path::new("media.%(ext)s"),720,1);
         let ig:Vec<_>=ig.iter().map(|a|a.to_string_lossy()).collect();
         let idx=ig.iter().position(|a|a=="--format").unwrap();assert_eq!(ig[idx+1],"bv*+ba/b/bv");
+        let compatible=arguments("https://www.youtube.com/watch?v=Abcdef12345",Path::new("node.exe"),Path::new("ffmpeg.exe"),Path::new("media.%(ext)s"),1,0);
+        let compatible:Vec<_>=compatible.iter().map(|a|a.to_string_lossy()).collect();
+        let fmt=compatible.iter().position(|a|a=="--format").unwrap();
+        assert_eq!(compatible[fmt+1],"b[ext=mp4][vcodec!=none][acodec!=none]");
+        assert!(!compatible.iter().any(|a|a=="--print-to-file"));
         assert!(quality_sort(720).is_ok()); assert!(quality_sort(2160).is_err());
         assert!(quality_sort(0).unwrap().starts_with("res,"));
         assert_eq!(reported_max_quality(r#"[{"width":360,"height":640,"vcodec":"avc1"},{"width":1080,"height":1920,"vcodec":"vp9"},{"width":null,"height":null,"vcodec":"none"}]"#),Some(1080));
