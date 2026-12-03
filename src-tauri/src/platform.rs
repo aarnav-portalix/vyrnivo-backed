@@ -206,7 +206,8 @@ fn run_engine(exe:&Path,node:&Path,ffmpeg:&Path,probe:&Path,url:&str,source:usiz
         return Err(failure_message(status.code(), &logs))
     }
     let info=probe_video(probe,&media,source)?;
-    let summary=tail(&work.join("format-summary.jsonl"));
+    let mut summary=String::new();
+    if let Ok(file)=File::open(work.join("format-summary.jsonl")){let _=file.take(512*1024).read_to_string(&mut summary);}
     Ok((info,reported_max_quality(&summary)))
 }
 
