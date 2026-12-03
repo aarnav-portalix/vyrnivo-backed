@@ -1,4 +1,4 @@
-# Vyrnivo Desktop 0.4.3 — Windows development preview
+# Vyrnivo Desktop 0.4.4 — Windows development preview
 
 The desktop app provides authorized single-video retrieval, direct-file saving, search through the existing Vyrnivo API, local WAV conversion, local history, and VYRON games.
 
@@ -24,3 +24,5 @@ Version 0.4.1 refines the desktop layout and keyboard-accessible selection menus
 Version 0.4.3 also preserves source search URLs, identifies direct Instagram media links locally, and offers a Use link action on eligible search results. Search provider availability and platform access remain external limitations; no live Instagram or HD download has been verified for this version.
 
 Version 0.4.3 adds Best available, uses resolution sorting instead of hard width/height filters, reports the source's advertised dimensions when available, and asks for confirmation before saving below a selected 720p/1080p target. Instagram public-index failures are distinguished from genuine empty results by the search backend. Backend changes require a separate production deployment after merge. Actual HD availability and live Instagram keyword search remain unverified; no access restriction is bypassed.
+
+Version 0.4.4 displays YouTube thumbnail previews with a strict image-host allowlist and opens the original source on selection. Adds an explicit Compatible MP4 option (single stream, potentially lower resolution), clearer merge/search errors, and an offline executable-level HD selection test. It does not retry denied platform requests. Actual live HD and Instagram provider availability are not established by offline tests. Windows remains an unsigned preview. iOS public distribution is not implemented; Windows executables cannot run on iOS.
