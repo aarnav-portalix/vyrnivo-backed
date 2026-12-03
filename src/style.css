@@ -1548,3 +1548,8 @@ input,textarea,[contenteditable="true"],.message,.message *,
  .options-btn,.cta{font-size:11px}
  .format-tabs .format-tab{font-size:11px}
 }
+
+/* Shared web workspace, installed or in-browser. */
+.app-install{white-space:nowrap;flex-shrink:0;margin-left:auto;font-size:12px;min-height:38px;padding:8px 12px}.install-help{padding:20px;max-width:min(450px,94vw)}.install-help p{line-height:1.6}.web-consent{display:flex;align-items:flex-start;gap:9px;margin:15px 0 10px;font-size:12px;line-height:1.5;color:#cbc5d6}.web-consent input{flex-shrink:0;margin:3px 0;accent-color:#c4b0f4}.web-convert{max-width:680px;margin:0 auto;display:grid;gap:14px}.web-convert h2,.web-convert p{margin:0}.web-convert audio{width:100%}.local-file-label{display:grid;gap:8px;font-weight:600}.local-file-label input{max-width:100%;padding:12px;border:1px solid #ffffff20;border-radius:10px;background:#16131f;color:inherit;font:inherit}.local-file-label input::file-selector-button{border:1px solid #ffffff22;border-radius:7px;background:#312940;color:inherit;padding:9px 11px;margin-right:10px;cursor:pointer}.local-note{font-size:12px;opacity:.75}.web-convert>.cta{justify-self:start}.web-convert .ready-actions{flex-wrap:wrap}.web-convert .download-result{margin:0}.web-convert .download-result p{overflow-wrap:anywhere}.web-convert .download-result audio{margin-top:10px}
+@media(max-width:900px){.topbar .tabs,.tabs{grid-template-columns:repeat(6,minmax(0,1fr))!important}.topbar .tabs .tab,.tabs .tab{min-width:0;padding-inline:2px!important}.tabs .tab span{font-size:clamp(8px,2.2vw,11px)!important}.app-install{margin-left:auto;min-height:40px}}
+@media(max-width:390px){.tabs .tab span{font-size:8px!important}.app-install{padding:7px 9px}}
