@@ -1,4 +1,4 @@
-# Vyrnivo Desktop 0.4.0 — Windows development preview
+# Vyrnivo Desktop 0.4.1 — Windows development preview
 
 The desktop app provides authorized single-video retrieval, direct-file saving, search through the existing Vyrnivo API, local WAV conversion, local history, and VYRON games.
 
@@ -18,3 +18,5 @@ Version 0.3.1 distinguishes the documented single-file limit exit (101) from ext
 
 - FFmpeg binary build: https://github.com/GyanD/codexffmpeg/releases/tag/8.1.1
 - FFmpeg source: https://ffmpeg.org/releases/ffmpeg-8.1.1.tar.xz
+
+Version 0.4.1 refines the desktop layout and keyboard-accessible selection menus, adds an indeterminate processing indicator, and removes redundant save-dialog wording. The HD retrieval and save-after-validation engine is unchanged.
