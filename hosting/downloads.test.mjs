@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from'node:assert/strict';import{validate,argumentsFor,createDownloads}from'./downloads.mjs';import{EventEmitter}from'node:events';import{writeFile}from'node:fs/promises';import{PassThrough,Readable}from'node:stream';
 const input={url:'https://www.youtube.com/watch?v=BaW_jenozKc',mode:'Video + audio',quality:'1080p',container:'MP4'};
-test('rejects arbitrary hosts, playlists, credentials and shell inputs',()=>{for(const url of ['https://127.0.0.1/private','https://youtube.com.evil.test/watch?v=BaW_jenozKc','https://youtube.com/playlist?list=x','https://u:p@youtube.com/watch?v=BaW_jenozKc','; rm -rf /'])assert.throws(()=>validate({...input,url}));assert.equal(validate(input).height,1080);const args=argumentsFor(input,'/tmp/job');assert(args[args.indexOf('-f')+1].includes('bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]/best[ext=mp4][height<=1080]'));assert.equal(args.at(-2),'--')});
+test('rejects arbitrary hosts, playlists, credentials and shell inputs',()=>{for(const url of ['https://127.0.0.1/private','https://youtube.com.evil.test/watch?v=BaW_jenozKc','https://youtube.com/playlist?list=x','https://u:p@youtube.com/watch?v=BaW_jenozKc','; rm -rf /'])assert.throws(()=>validate({...input,url}));assert.equal(validate(input).height,1080);const args=argumentsFor(input,'/tmp/job');assert.equal(args[args.indexOf('-f')+1],'bestvideo*+bestaudio/best');assert.match(args[args.indexOf('--format-sort')+1],/^res:1080,/);assert.equal(args.at(-2),'--')});
 test('YouTube requests are paced and use a single fragment worker; Instagram settings are unchanged',()=>{
  for(const url of [input.url,'https://youtu.be/BaW_jenozKc','https://www.youtube-nocookie.com/embed/BaW_jenozKc']){
   const args=argumentsFor({...input,url},'/tmp/pacing');
@@ -12,28 +12,28 @@ test('YouTube requests are paced and use a single fragment worker; Instagram set
  assert.equal(args[args.indexOf('--concurrent-fragments')+1],'6');
  assert.equal(args.includes('--sleep-requests'),false);
 });
-test('container choices prefer compatible streams and preserve audio-only behavior',()=>{
- const mp4=argumentsFor(input,'/tmp/job');assert(mp4[mp4.indexOf('-f')+1].includes('bestvideo[ext=mp4][height<=1080]+bestaudio[ext=m4a]'));
- const webm=argumentsFor({...input,container:'WebM'},'/tmp/job');assert(webm[webm.indexOf('-f')+1].includes('bestvideo[ext=webm][height<=1080]+bestaudio[ext=webm]'));
- const video=argumentsFor({...input,mode:'Video only'},'/tmp/job');assert(video[video.indexOf('-f')+1].includes('bestvideo[ext=mp4][height<=1080]/bestvideo[height<=1080]'));
+test('container choices preserve resolution-first MP4 and compatible WebM/audio behavior',()=>{
+ const mp4=argumentsFor(input,'/tmp/job');assert.equal(mp4[mp4.indexOf('-f')+1],'bestvideo*+bestaudio/best');
+ const webm=argumentsFor({...input,container:'WebM'},'/tmp/job');assert.equal(webm[webm.indexOf('-f')+1],'bestvideo*[ext=webm]+bestaudio[ext=webm]/best[ext=webm]');
+ const video=argumentsFor({...input,mode:'Video only'},'/tmp/job');assert.equal(video[video.indexOf('-f')+1],'bestvideo');
  const audio=argumentsFor({...input,mode:'Audio only',container:'MP3'},'/tmp/job');assert.equal(audio[audio.indexOf('-f')+1],'bestaudio/best');assert(audio.includes('--audio-format'));assert(audio.includes('mp3'));
 });
 test('unknown Instagram Reel duration is allowed but known long videos remain limited',()=>{
  const args=argumentsFor({...input,url:'https://www.instagram.com/reel/ABCdef1234/'},'/tmp/reel');
  assert.equal(args[args.indexOf('--match-filter')+1],'duration <=? 1800');
 });
-test('Instagram MP4 selection permits unreported resolution and a generic best fallback',()=>{
+test('Instagram MP4 uses resolution-first selection without excluding portrait videos',()=>{
  const url='https://www.instagram.com/reel/DdRlhjluRFw/';
  const args=argumentsFor({...input,url,quality:'720p'},'/tmp/reels');
  const format=args[args.indexOf('-f')+1];
- assert.equal(format,'best[height<=?720]/bestvideo*[height<=?720]+bestaudio/best');
+ assert.equal(format,'bestvideo*+bestaudio/best');assert.match(args[args.indexOf('--format-sort')+1],/^res:720,/);
  assert.equal(args.includes('--remux-video'),true);
 });
-test('720p selects separate HD MP4 video and M4A audio before low-res progressive fallback',()=>{
+test('720p ranks genuine resolution ahead of codec preference',()=>{
  const args=argumentsFor({...input,quality:'720p'},'/tmp/hd');
  const f=args[args.indexOf('-f')+1];
- assert.equal(f.startsWith('bestvideo[ext=mp4][height<=720]+bestaudio[ext=m4a]/best[ext=mp4][height<=720]/'),true);
- assert.equal(f.includes('/bestvideo[height<=720]+bestaudio'),true);
+ assert.equal(f,'bestvideo*+bestaudio/best');
+ assert.match(args[args.indexOf('--format-sort')+1],/^res:720,/);
  assert.equal(args[args.indexOf('--extractor-retries')+1],'2');
  assert.equal(args[args.indexOf('--retries')+1],'2');
  assert.equal(args[args.indexOf('--fragment-retries')+1],'2');
@@ -287,7 +287,7 @@ test('quality options are passed to the extractor as resolution caps',()=>{
  for(const quality of ['720p','1080p','1440p','2160p · 4K']){
   const height=quality==='2160p · 4K'?2160:Number.parseInt(quality,10);
   const args=argumentsFor({...input,quality},'/tmp/quality-test');
-  assert.ok(args[args.indexOf('-f')+1].includes('height<='+height));
+  assert.ok(args[args.indexOf('--format-sort')+1].startsWith('res:'+height+','));
  }
 });
 test('audio bitrate and container choices are validated',()=>{
