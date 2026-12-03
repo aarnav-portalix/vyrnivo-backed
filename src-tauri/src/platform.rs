@@ -2,7 +2,13 @@
 //! cookies, private API credentials, proxy rotation or access-denial fallback.
 use std::{fs::{self,File}, io::{Read,Seek,SeekFrom}, path::{Path,PathBuf}, process::{Command,Stdio}, sync::Mutex, time::{Duration,Instant}};
 use tauri::{Manager,AppHandle,path::BaseDirectory};
-use super::{safe_https,SavedFile};
+use super::{safe_https,copy_validated};
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub(crate) struct PlatformSaved { name:String, bytes:u64, width:u32, height:u32, requested_quality:u32 }
+#[derive(Debug)]
+struct VideoInfo { width:u32, height:u32, bytes:u64 }
 
 const MAX_BYTES:u64=200*1024*1024;
 static ACTIVE:Mutex<()>=Mutex::new(());
@@ -31,7 +37,10 @@ fn canonical_platform_url(raw:&str)->Result<(String,usize),String>{
     Err("Enter a supported individual video or Reel link, not a playlist, account or private stream.".into())
 }
 
-fn arguments(url:&str,node:&Path,output:&Path)->Vec<std::ffi::OsString>{
+fn quality_bounds(quality:u32)->Result<u32,String>{
+    match quality { 720=>Ok(1280),1080=>Ok(1920),_=>Err("Choose 720p or 1080p.".into()) }
+}
+fn arguments(url:&str,node:&Path,ffmpeg:&Path,output:&Path,quality:u32)->Vec<std::ffi::OsString>{
     let mut args:Vec<std::ffi::OsString>=[
         "--ignore-config","--no-plugin-dirs","--no-remote-components",
         "--no-cookies","--no-cookies-from-browser","--no-cache-dir",
@@ -45,9 +54,18 @@ fn arguments(url:&str,node:&Path,output:&Path)->Vec<std::ffi::OsString>{
     let mut runtime=std::ffi::OsString::from("node:");
     runtime.push(node.as_os_str());
     args.push(runtime);
-    // A single MP4 containing both audio and video. No hidden quality claims or
-    // implicit FFmpeg dependency. Separate/adaptive streams are not supported yet.
-    args.extend(["--format","b[ext=mp4][vcodec!=none][acodec!=none]","--no-progress","--no-warnings","--output"].iter().map(|v|std::ffi::OsString::from(*v)));
+    // Use the shorter dimension for resolution preference (also correct for Shorts).
+    // Prefer H.264 video + AAC audio; preserve a combined MP4 fallback.
+    let edge=quality_bounds(quality).expect("validated quality");
+    let formats=format!("bv*[ext=mp4][vcodec^=avc1][width<={edge}][height<={edge}]+ba[ext=m4a]/b[ext=mp4][width<={edge}][height<={edge}]");
+    args.extend(["--ffmpeg-location"].iter().map(|v|std::ffi::OsString::from(*v)));
+    args.push(ffmpeg.as_os_str().to_owned());
+    args.push("--format".into());
+    args.push(formats.into());
+    args.push("--format-sort-force".into());
+    args.push("--format-sort".into());
+    args.push(format!("res:{quality},fps").into());
+    args.extend(["--merge-output-format","mp4","--playlist-items","1","--no-progress","--no-warnings","--output"].iter().map(|v|std::ffi::OsString::from(*v)));
     args.push(output.as_os_str().to_owned());
     args.push("--".into());
     args.push(url.into());
@@ -86,7 +104,7 @@ fn failure_message(code:Option<i32>,logs:&str)->String{
     let reason=if s.contains("no such option")||s.contains("unrecognized arguments")||s.contains("invalid option"){
         "ENGINE_ARGUMENT_ERROR: The packaged engine rejected its configuration."
     }else if s.contains("requested format is not available")||s.contains("no video formats")||s.contains("no formats"){
-        "FORMAT_UNAVAILABLE: The source did not offer a supported combined MP4."
+        "FORMAT_UNAVAILABLE: The source did not offer a compatible MP4 or separate video/audio streams."
     }else if s.contains("timed out")||s.contains("connection reset")||s.contains("certificate verify failed")||s.contains("unable to resolve"){
         "NETWORK_ERROR: The source connection could not complete."
     }else if s.contains("maximum number of downloads reached"){
@@ -99,7 +117,30 @@ fn failure_message(code:Option<i32>,logs:&str)->String{
 fn total_bytes(dir:&Path)->u64{
     fs::read_dir(dir).ok().into_iter().flatten().filter_map(Result::ok).filter_map(|e|e.metadata().ok()).map(|m|m.len()).sum()
 }
-fn run_engine(exe:&Path,node:&Path,url:&str,source:usize,output:&Path)->Result<SavedFile,String>{
+fn probe_video(probe:&Path,media:&Path)->Result<VideoInfo,String>{
+    let bytes=fs::metadata(media).map_err(|_|"No eligible MP4 was returned by the source.")?.len();
+    if !(12..=MAX_BYTES).contains(&bytes){return Err("The received file is empty or exceeds the 200 MB size limit.".into())}
+    let mut file=File::open(media).map_err(|e|e.to_string())?;
+    let mut signature=[0u8;12];
+    file.read_exact(&mut signature).map_err(|_|"Incomplete MP4 file.")?;
+    if &signature[4..8]!=b"ftyp"{return Err("The received file is not a recognized MP4 container.".into())}
+    let mut cmd=Command::new(probe);
+    cmd.args(["-v","error","-protocol_whitelist","file,pipe","-show_entries","stream=codec_type,width,height:format=duration","-of","json"]).arg(media).stdin(Stdio::null());
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
+    let output=cmd.output().map_err(|_|"FFprobe could not start.")?;
+    if !output.status.success(){return Err("Media validation failed. No file was saved.".into())}
+    let json:serde_json::Value=serde_json::from_slice(&output.stdout).map_err(|_|"Invalid media metadata.")?;
+    let streams=json["streams"].as_array().ok_or("No media streams found.")?;
+    let video=streams.iter().find(|s|s["codec_type"]=="video").ok_or("Missing video stream.")?;
+    if !streams.iter().any(|s|s["codec_type"]=="audio"){return Err("Missing audio stream. No file was saved.".into())}
+    let width=video["width"].as_u64().filter(|n|*n>0&&*n<=8192).ok_or("Invalid video width.")? as u32;
+    let height=video["height"].as_u64().filter(|n|*n>0&&*n<=8192).ok_or("Invalid video height.")? as u32;
+    let duration=json["format"]["duration"].as_str().and_then(|s|s.parse::<f64>().ok()).filter(|n|n.is_finite()&&*n>0.0).ok_or("Invalid media duration.")?;
+    if duration>1801.0{return Err("Video exceeds the supported duration.".into())}
+    Ok(VideoInfo{width,height,bytes})
+}
+
+fn run_engine(exe:&Path,node:&Path,ffmpeg:&Path,probe:&Path,url:&str,source:usize,quality:u32,work:&Path)->Result<VideoInfo,String>{
     let _guard=ACTIVE.try_lock().map_err(|_|"Another media download is running.")?;
     {
         let state=COOLDOWNS.lock().map_err(|_|"Download state unavailable.")?;
@@ -107,16 +148,14 @@ fn run_engine(exe:&Path,node:&Path,url:&str,source:usize,output:&Path)->Result<S
             return Err("This platform is temporarily rate-limited. Please try again later.".into())
         }
     }
-    if !exe.is_file() || !node.is_file(){return Err("The packaged native engine is missing. Reinstall a verified build.".into())}
-    if output.exists(){return Err("Choose a new filename. Existing files are not overwritten.".into())}
-    let parent=output.parent().ok_or("Invalid save folder.")?;
-    let work=tempfile::tempdir_in(parent).map_err(|e|e.to_string())?;
-    let media=work.path().join("media.mp4");
-    let log=work.path().join("engine.log");
+    if ![exe,node,ffmpeg,probe].iter().all(|p|p.is_file()){return Err("The packaged native engine is missing. Reinstall a verified build.".into())}
+    quality_bounds(quality)?;
+    let media=work.join("media.mp4");
+    let log=work.join("engine.log");
     let stdout=File::create(&log).map_err(|e|e.to_string())?;
     let stderr=stdout.try_clone().map_err(|e|e.to_string())?;
     let mut cmd=Command::new(exe);
-    cmd.args(arguments(url,node,&media)).current_dir(work.path()).stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+    cmd.args(arguments(url,node,ffmpeg,&media,quality)).current_dir(work).stdin(Stdio::null()).stdout(stdout).stderr(stderr);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -135,9 +174,9 @@ fn run_engine(exe:&Path,node:&Path,url:&str,source:usize,output:&Path)->Result<S
             if let Ok(mut state)=COOLDOWNS.lock(){state[source]=Some(Instant::now()+Duration::from_secs(1800))}
             return Err(reason.into())
         }
-        if started.elapsed()>Duration::from_secs(180)||total_bytes(work.path())>MAX_BYTES+2*1024*1024{
+        if started.elapsed()>Duration::from_secs(300)||total_bytes(work)>MAX_BYTES*2+20*1024*1024{
             let _=child.kill();let _=child.wait();
-            return Err("Media exceeded the three-minute preparation or 200 MB file limit.".into())
+            return Err("Media exceeded the five-minute processing or temporary storage limit.".into())
         }
         std::thread::sleep(Duration::from_millis(250));
     };
@@ -149,32 +188,29 @@ fn run_engine(exe:&Path,node:&Path,url:&str,source:usize,output:&Path)->Result<S
     if !completed_exit(status.code(), &logs, media.is_file()){
         return Err(failure_message(status.code(), &logs))
     }
-    let mut file=File::open(&media).map_err(|_|"No eligible MP4 was returned by the source.")?;
-    let bytes=file.metadata().map_err(|e|e.to_string())?.len();
-    if !(12..=MAX_BYTES).contains(&bytes){return Err("The received file is empty or exceeds the size limit.".into())}
-    // Reject obvious HTML/error responses and unexpected containers.
-    let mut signature=[0u8;12];
-    file.read_exact(&mut signature).map_err(|_|"Incomplete MP4 file.")?;
-    if &signature[4..8]!=b"ftyp"{return Err("The received file is not a recognized MP4 container.".into())}
-    file.seek(SeekFrom::Start(0)).map_err(|e|e.to_string())?;
-    let mut saved=tempfile::NamedTempFile::new_in(parent).map_err(|e|e.to_string())?;
-    let copied=std::io::copy(&mut file,&mut saved).map_err(|e|e.to_string())?;
-    if copied!=bytes{return Err("The local save was incomplete.".into())}
-    saved.persist_noclobber(output).map_err(|e|e.to_string())?;
-    Ok(SavedFile{name:output.file_name().unwrap_or_default().to_string_lossy().into_owned(),bytes})
+    probe_video(probe,&media)
 }
 
 #[tauri::command]
-pub(crate) async fn save_platform_media(app:AppHandle,url:String,authorized:bool)->Result<Option<SavedFile>,String>{
+pub(crate) async fn save_platform_media(app:AppHandle,url:String,authorized:bool,quality:u32)->Result<Option<PlatformSaved>,String>{
     if !authorized{return Err("Confirm that the platform and rights holder authorize this download.".into())}
     let (url,source)=canonical_platform_url(&url)?;
+    quality_bounds(quality)?;
     let resource=app.path().resolve("engine",BaseDirectory::Resource).map_err(|_|"Cannot locate native engine resources.")?;
     let exe:PathBuf=resource.join("yt-dlp.exe");
     let node:PathBuf=resource.join("node.exe");
+    let ffmpeg=resource.join("ffmpeg.exe");
+    let probe=resource.join("ffprobe.exe");
     tauri::async_runtime::spawn_blocking(move||{
-        let Some(output)=rfd::FileDialog::new().add_filter("MP4 video",&["mp4"]).set_file_name("vyrnivo-video.mp4").save_file() else{return Ok(None)};
+        let work=tempfile::tempdir().map_err(|e|e.to_string())?;
+        let info=run_engine(&exe,&node,&ffmpeg,&probe,&url,source,quality,work.path())?;
+        let media=work.path().join("media.mp4");
+        let title=format!("Video ready — {} × {} — Save MP4",info.width,info.height);
+        let filename=format!("vyrnivo-video-{}p.mp4",info.width.min(info.height));
+        let Some(output)=rfd::FileDialog::new().set_title(&title).add_filter("MP4 video",&["mp4"]).set_file_name(filename).save_file() else{return Ok(None)};
         if !output.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("mp4")){return Err("Save the video with an .mp4 extension.".into())}
-        run_engine(&exe,&node,&url,source,&output).map(Some)
+        copy_validated(&media,&output,info.bytes)?;
+        Ok(Some(PlatformSaved{name:output.file_name().unwrap_or_default().to_string_lossy().into_owned(),bytes:info.bytes,width:info.width,height:info.height,requested_quality:quality}))
     }).await.map_err(|e|e.to_string())?
 }
 
@@ -208,9 +244,12 @@ mod tests{
         assert!(denial("HTTP Error 429: Too Many Requests").is_some());
         assert!(denial("Sign in to confirm your age").is_some());
         assert!(denial("HTTP Error 403").is_some());
-        let args=arguments("https://www.youtube.com/watch?v=Abcdef12345",Path::new("node.exe"),Path::new("media.mp4"));
+        let args=arguments("https://www.youtube.com/watch?v=Abcdef12345",Path::new("node.exe"),Path::new("ffmpeg.exe"),Path::new("media.mp4"),1080);
         let args:Vec<_>=args.iter().map(|a|a.to_string_lossy()).collect();
         for key in ["--ignore-config","--no-cookies","--no-cookies-from-browser","--no-remote-components","--age-limit"]{assert!(args.iter().any(|a|a==key))}
         let at=args.iter().position(|a|a=="--extractor-retries").unwrap();assert_eq!(args[at+1],"0");
+        let at=args.iter().position(|a|a=="--format-sort").unwrap();assert_eq!(args[at+1],"res:1080,fps");
+        assert!(args.iter().any(|a|a.contains("+ba[ext=m4a]")));
+        assert!(quality_bounds(720).is_ok()); assert!(quality_bounds(2160).is_err());
     }
 }
