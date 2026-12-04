@@ -4,8 +4,10 @@ import './style.css';
 import LegalCenter,{legalSections} from './Legal.jsx';
 import HumanCheck from './HumanCheck.jsx';
 import Vyron from './Vyron.jsx';
+import {LocalConverter,InstallControl} from './WebTools.jsx';
 
 const icons={
+ convert:<><path d="M4 7h16m-4-4 4 4-4 4M20 17H4m4-4-4 4 4 4"/></>,
  vyron:<><path d="M7 9h10a4 4 0 0 1 3.9 3.1l1.1 4.7a2 2 0 0 1-3.1 2.1L15.5 16h-7l-3.4 2.9A2 2 0 0 1 2 16.8l1.1-4.7A4 4 0 0 1 7 9Z"/><path d="M7 12v4m-2-2h4m7-1h.01M19 15h.01"/></>,
  download:<><path d="M12 3v12m-5-5 5 5 5-5M5 17v4h14v-4"/></>,
  youtube:<><rect x="3" y="5" width="18" height="14" rx="5"/><path d="m10 9 5 3-5 3Z"/></>,
@@ -33,10 +35,10 @@ const icons={
 function Icon({name,size=19,...props}){return <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...props}>{icons[name]}</svg>;}
 function saved(key,fallback){try{return JSON.parse(localStorage.getItem(key))??fallback}catch{return fallback}}
 function persist(key,value){try{localStorage.setItem(key,JSON.stringify(value))}catch{}}
-const pages=['download','discover','vyron','pro','about'];
+const pages=['download','discover','convert','vyron','pro','about'];
 const faqs=[
- ['How do I download?','Paste a public link, choose a format, and press Download. Save or share the temporary file link when ready.'],
- ['Do YouTube downloads work?','Yes, eligible public videos can work. Vyrnivo may automatically try a backup engine if the main one is unavailable. Some videos still fail because of access restrictions or rate limits.'],
+ ['How do I download?','Paste an authorized link, choose a format, and press Download. Save or share the temporary file link when ready.'],
+ ['Do YouTube downloads work?','Only eligible, authorized videos can be saved. Source access and rate limits still apply; a public link is not a guarantee of download availability.'],
  ['Can I download Instagram Reels?','Some public Reels work; private or restricted Reels may not.'],
  ['How long do files stay available?','Usually 10 minutes after preparation, or less if the server restarts.'],
  ['Why might I see human verification?','When the anti-bot check is enabled, you may need to verify before preparing a download.'],
@@ -57,7 +59,7 @@ function nativeDiscoverUrl(platform,kind,query){
  if(sp[kind])url.searchParams.set('sp',sp[kind]);
  return url.href;
 }
-const discoverTypes={youtube:[['all','All'],['videos','Videos'],['shorts','Shorts'],['channels','Channels'],['playlists','Playlists']],instagram:[['reels','Reels'],['creators','Creators']]};
+const discoverTypes={youtube:[['all','All'],['videos','Videos'],['shorts','Shorts'],['channels','Channels'],['playlists','Playlists']],instagram:[['reels','All']]};
 function friendlyError(message,source,code=''){
  const m=String(message||'');
  const reason=String(code||'');
@@ -102,9 +104,10 @@ function App(){
  const [page,setPage]=useState(pages.includes(initialPage)?initialPage:legalSections.includes(initialPage)?'about':'download');
  const [legalSection,setLegalSection]=useState(legalSections.includes(initialPage)?initialPage:'privacy');
  const [url,setUrl]=useState('');
+ const [authorized,setAuthorized]=useState(false);
  const [selectedResult,setSelectedResult]=useState(null);
  const [mode,setMode]=useState(()=>{const stored=saved('vyrnivo-mode','Video + audio');return ['Video + audio','Video only','Audio only'].includes(stored)?stored:'Video + audio'});
- const [quality,setQuality]=useState(()=>(['720p','1080p'].includes(saved('vyrnivo-quality','720p'))?saved('vyrnivo-quality','720p'):'720p'));
+ const [quality,setQuality]=useState(()=>(['720p','1080p'].includes(saved('vyrnivo-quality','1080p'))?saved('vyrnivo-quality','1080p'):'1080p'));
  const [container,setContainer]=useState(()=>saved('vyrnivo-mode','Video + audio')==='Audio only'?'MP3':'MP4');
  const [audioBitrate,setAudioBitrate]=useState('120 kbps');
  const [more,setMore]=useState(false);
@@ -241,24 +244,25 @@ function App(){
   try{
    const clip=(await navigator.clipboard.readText()).trim();
    if(!/^https?:\/\//i.test(clip)){showToast('Copy a video link first.','warning');return}
-   setUrl(clip);setSelectedResult(null);setJob(null);setFormError('');inputRef.current?.focus()
+   setUrl(clip);setAuthorized(false);setSelectedResult(null);setJob(null);setFormError('');inputRef.current?.focus()
   }catch{showToast('Tap the link field and use Paste.','warning')}
  }
  const freeBackupCompatible=(mode==='Video + audio'&&container==='MP4')||(mode==='Audio only'&&['MP3','M4A','WAV'].includes(container));
  const freeBackupReady=status?.freeFallbackEnabled&&freeBackupCompatible&&Number(status?.backupRetryAt||0)<=tick;
- const youtubeUnavailable=isYouTube(url)&&Number(status?.youtubeRetryAt)>tick&&!freeBackupReady;
+ const youtubeUnavailable=isYouTube(url)&&Number(status?.youtubeRetryAt)>tick;
  async function startDownload(e,verifiedToken=null){
   e?.preventDefault?.();
   if(mode!=='Audio only'&&!['720p','1080p'].includes(quality)){setQuality('720p');setFormError('That resolution is planned for Pro. Please choose 720p or 1080p.');return}
   const link=url.trim();
   if(!/^https:\/\//i.test(link)){setFormError('Paste a YouTube or Instagram video link.');inputRef.current?.focus();return}
   if(status?.enabled===false){setFormError('Downloader is offline. Try again shortly.');return}
+  if(!authorized){setFormError('Confirm that the rights holder and source allow this download.');return}
   if(busy)return;
   if(humanStatus.enabled&&!verifiedToken){setHumanCheckOpen(true);return}
   setHumanCheckOpen(false);
   setBusy(true);setFormError('');setJob(null);
   try{
-   const r=await fetch('/api/downloads',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:link,mode,quality:mode==='Audio only'?'Best available':quality,container:mode==='Audio only'&&!['MP3','M4A','WAV','Original audio'].includes(container)?'MP3':mode!=='Audio only'&&!['MP4','WebM','MKV'].includes(container)?'MP4':container,...(mode==='Audio only'?{audioBitrate:['WAV','Original audio'].includes(container)?'Source':audioBitrate}:{}),...(selectedResult?.url===link?{suggestedTitle:selectedResult.title}:{}),...(humanStatus.enabled?{turnstileToken:verifiedToken}:{})})});
+   const r=await fetch('/api/downloads',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({url:link,authorized,mode,quality:mode==='Audio only'?'Best available':quality,container:mode==='Audio only'&&!['MP3','M4A','WAV','Original audio'].includes(container)?'MP3':mode!=='Audio only'&&!['MP4','WebM','MKV'].includes(container)?'MP4':container,...(mode==='Audio only'?{audioBitrate:['WAV','Original audio'].includes(container)?'Source':audioBitrate}:{}),...(selectedResult?.url===link?{suggestedTitle:selectedResult.title}:{}),...(humanStatus.enabled?{turnstileToken:verifiedToken}:{})})});
    const data=await r.json();
    if(!r.ok){const err=Error(data.error||'Could not start download.');err.code=data.code;throw err;}
    setJob(data);
@@ -279,8 +283,8 @@ function App(){
   try{
    const r=await fetch('/api/search/'+source+'?q='+encodeURIComponent(q)+'&kind='+encodeURIComponent(kind),{signal:controller.signal});
    const data=await r.json();
-   if(!r.ok)throw Error(data.error||'Search unavailable.');
    if(controller.signal.aborted)return;
+   if(!r.ok){setSearchUrl(nativeDiscoverUrl(source,kind,q));setSearchNote(data.notice||'');setSearchError(r.status===503?'Search providers are temporarily unavailable.':data.error||'Search unavailable.');return;}
    setResults(Array.isArray(data.items)?data.items:[]);
    setSearchNote(data.notice||'');
    setSearchUrl(data.searchUrl||nativeDiscoverUrl(source,kind,q));
@@ -290,10 +294,10 @@ function App(){
    if(e.name!=='AbortError'&&!controller.signal.aborted)setSearchError('Live results are unavailable right now. Search directly on the original platform.');
   }finally{if(searchAbort.current===controller)setSearching(false)}
  }
- function search(e){e?.preventDefault?.();const q=query.trim();try{const u=new URL(q);if(u.protocol==='https:'&&/(^|\.)instagram\.com$/.test(u.hostname)&&/^\/(reel|reels|p)\//.test(u.pathname)){setUrl(q);setSelectedResult(null);setJob(null);nav('download');showToast('Instagram link detected. Choose a format.');return}if(u.protocol==='https:'&&/(^|\.)(youtube\.com|youtu\.be)$/.test(u.hostname)&&(/\/watch|\/shorts\/|youtu\.be/.test(u.pathname))){setUrl(q);setSelectedResult(null);setJob(null);nav('download');showToast('YouTube link detected. Choose a format.');return}}catch{}return runSearch(searchSource,searchKind,query)}
+ function search(e){e?.preventDefault?.();const q=query.trim();try{const u=new URL(q);if(u.protocol==='https:'&&/(^|\.)instagram\.com$/.test(u.hostname)&&/^\/(reel|reels|p)\//.test(u.pathname)){setUrl(q);setAuthorized(false);setSelectedResult(null);setJob(null);nav('download');showToast('Instagram link detected. Choose a format.');return}if(u.protocol==='https:'&&/(^|\.)(youtube\.com|youtu\.be)$/.test(u.hostname)&&(u.hostname==='youtu.be'||/\/watch|\/shorts\//.test(u.pathname))){setUrl(q);setAuthorized(false);setSelectedResult(null);setJob(null);nav('download');showToast('YouTube link detected. Choose a format.');return}}catch{}return runSearch(searchSource,searchKind,query)}
  const chooseResult=item=>{
   if(!publicMediaKinds.has(item.kind))return;
-  setUrl(item.url||'https://www.youtube.com/watch?v='+item.id);
+  setUrl(item.url||'https://www.youtube.com/watch?v='+item.id);setAuthorized(false);
   setSelectedResult({url:item.url,title:item.title});setJob(null);setFormError('');setPreview(null);nav('download');
   showToast('Link added. Choose a format and download.')
  };
@@ -318,7 +322,7 @@ function App(){
  const processingMessages=[
   'Checking the source and available formats…',
   'Some sources take longer to respond. Your request is still being checked.',
-  'If the main source is limited, Vyrnivo may try an available backup.',
+  'Preparing the requested media format.',
   'Still working on your request. Progress will appear when the server reports it.',
   'Large files and conversions can take extra time. No need to restart yet.',
   'Thanks for waiting. If the source cannot be reached, we’ll show a clear error.'
@@ -340,7 +344,7 @@ function App(){
        <div className="loading-track" aria-label={measuredProgress?'Reported transfer progress '+Math.round(job.progressPercent)+' percent':'Processing, progress unknown'}><span className={measuredProgress?'measured':'indeterminate'} style={measuredProgress?{width:Math.min(100,Math.max(0,job.progressPercent))+'%'}:{}}/></div>
        <p className="processing-note">{Number.isFinite(remainingEstimate)?'Based on the latest transfer report. Final processing can add time.':'Time remaining appears when measurable progress is available. Elapsed time is accurate.'}</p>
       </div>}
-      {job?.state==='ready'&&<div className="download-result ready" role="status"><div className="ready-heading"><Icon name="check" size={21}/><div><strong>{job.sourceMetadata?.alternateVersion?'Licensed excerpt ready':'Ready to save'}</strong><p>{(job.bytes/1048576).toFixed(1)} MB · Expires in {Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')}</p></div></div>{mode!=='Audio only'&&<p className="quality-delivered">{job.actualQuality?'Actual video resolution: '+job.actualQuality:'Actual video resolution could not be verified.'}</p>}{mode==='Audio only'&&job.downloadUrl&&<div className="ready-audio-preview"><span>Listen before saving</span><audio controls preload="none" src={job.downloadUrl} aria-label="Preview completed audio"/></div>}{job.downloadName&&<div className="file-label" title={job.downloadName}><Icon name="download" size={14}/><span>{job.downloadName}</span></div>}<div className="ready-actions"><a href={job.downloadUrl} className="cta" download={job.downloadName||true}>Save file <Icon name="download" size={18}/></a><button type="button" onClick={copyLink} className="outline-btn"><Icon name="copy" size={17}/> Copy link</button></div>{job.sourceMetadata?.alternateVersion&&<div className="converter-license" role="note"><strong>{job.sourceMetadata.videoTitle} — not the full YouTube upload</strong><span>{job.sourceMetadata.attribution} · <a href={job.sourceMetadata.sourcePage} target="_blank" rel="noopener noreferrer">Source</a> · <a href={job.sourceMetadata.licenseUrl} target="_blank" rel="noopener noreferrer">{job.sourceMetadata.license}</a> · Converted by Vyrnivo</span></div>}</div>}
+      {job?.state==='ready'&&<div className="download-result ready" role="status"><div className="ready-heading"><Icon name="check" size={21}/><div><strong>{job.sourceMetadata?.alternateVersion?'Licensed excerpt ready':'Ready to save'}</strong><p>{(job.bytes/1048576).toFixed(1)} MB · Expires in {Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')}</p></div></div>{mode!=='Audio only'&&<p className="quality-delivered">{job.actualQuality?'Actual video resolution: '+job.actualQuality:'Actual video resolution could not be verified.'}{job.actualQuality&&Number.parseInt(job.actualQuality,10)<Number.parseInt(quality,10)&&' · Below selected quality; no upscaling applied.'}</p>}{mode==='Audio only'&&job.downloadUrl&&<div className="ready-audio-preview"><span>Listen before saving</span><audio controls preload="none" src={job.downloadUrl} aria-label="Preview completed audio"/></div>}{job.downloadName&&<div className="file-label" title={job.downloadName}><Icon name="download" size={14}/><span>{job.downloadName}</span></div>}<div className="ready-actions"><a href={job.downloadUrl} className="cta" download={job.downloadName||true}>Save file <Icon name="download" size={18}/></a><button type="button" onClick={copyLink} className="outline-btn"><Icon name="copy" size={17}/> Copy link</button></div>{job.sourceMetadata?.alternateVersion&&<div className="converter-license" role="note"><strong>{job.sourceMetadata.videoTitle} — not the full YouTube upload</strong><span>{job.sourceMetadata.attribution} · <a href={job.sourceMetadata.sourcePage} target="_blank" rel="noopener noreferrer">Source</a> · <a href={job.sourceMetadata.licenseUrl} target="_blank" rel="noopener noreferrer">{job.sourceMetadata.license}</a> · Converted by Vyrnivo</span></div>}</div>}
      {job?.state==='failed'&&<div className="message error" role="alert"><span>{friendlyError(job.error,isYouTube(url)?'YouTube':'Instagram',job.failureCode)} {mode!=='Audio only'&&isYouTube(url)&&quality==='2160p · 4K'?'4K may not be available for this video.':''}</span>{mode!=='Audio only'&&['MEDIA_FORMAT_UNAVAILABLE','FREE_PROVIDER_FORMAT_UNSUPPORTED'].includes(job.failureCode)&&<button type="button" onClick={()=>{setQuality('720p');setMore(true);setJob(null);setFormError('Quality changed to 720p. Try Download again.')}}>Try 720p</button>}{isYouTube(url)&&<a href={url} target="_blank" rel="noopener noreferrer">Watch on YouTube <Icon name="external" size={14}/></a>}</div>}
      {job?.state==='expired'&&<div className="message warning">Link expired. Submit the video again.</div>}
 
@@ -350,27 +354,29 @@ function App(){
   <header className="topbar">
    <a className="logo" href="#download" onClick={e=>{e.preventDefault();nav('download')}}><span className="logo-icon"><img src="/favicon.svg" width="39" height="39" alt=""/></span>vyrnivo<span className="logo-dot">.</span></a>
    <nav aria-label="Main navigation" className="tabs">
-    {pages.map(p=><button key={p} type="button" className={'tab '+(page===p?'active':'')} aria-current={page===p?'page':undefined} onClick={()=>nav(p)}><Icon name={p} size={18}/><span>{p==='download'?'Download':p==='discover'?'Discover':p==='vyron'?'VYRON':p==='pro'?'Pro':'About'}</span></button>)}
+    {pages.map(p=><button key={p} type="button" className={'tab '+(page===p?'active':'')} aria-current={page===p?'page':undefined} onClick={()=>nav(p)}><Icon name={p} size={18}/><span>{p==='download'?'Download':p==='discover'?'Discover':p==='convert'?'Convert':p==='vyron'?'VYRON':p==='pro'?'Pro':'About'}</span></button>)}
    </nav>
+   <InstallControl/>
   </header>
   <main className="content" id="main-content" data-page={page}>
    <div className="hero" key={page}><AuroraVisual/>
-    <p className="kicker">{page==='download'?'YOUR MEDIA, YOUR WAY':page==='discover'?'FIND YOUR NEXT FAVORITE':page==='vyron'?'TAKE A PLAY BREAK':page==='pro'?'BUILT FOR POWER USERS':'BEYOND THE DOWNLOAD'}</p>
-    <h1>{page==='download'?<>Save the <em>moment.</em></>:page==='discover'?<>Explore & <em>discover.</em></>:page==='vyron'?<>Play <em>VYRON.</em></>:page==='pro'?<>Meet <em>Vyrnivo Pro.</em></>:<>About <em>Vyrnivo.</em></>}</h1>
-    <p>{page==='download'?'Paste. Choose. Download.':page==='discover'?'Find videos, Shorts & creators.':page==='vyron'?'Sky Hop and Perfect Stack. Play anytime.':page==='pro'?'A better workflow, without taking away what makes Free great.':'The essentials about Vyrnivo.'}</p>
+    <p className="kicker">{page==='download'?'YOUR MEDIA, YOUR WAY':page==='discover'?'FIND YOUR NEXT FAVORITE':page==='convert'?'LOCAL CONVERSION':page==='vyron'?'TAKE A PLAY BREAK':page==='pro'?'BUILT FOR POWER USERS':'BEYOND THE DOWNLOAD'}</p>
+    <h1>{page==='download'?<>Save the <em>moment.</em></>:page==='discover'?<>Explore & <em>discover.</em></>:page==='convert'?<>Convert <em>audio.</em></>:page==='vyron'?<>Play <em>VYRON.</em></>:page==='pro'?<>Meet <em>Vyrnivo Pro.</em></>:<>About <em>Vyrnivo.</em></>}</h1>
+    <p>{page==='download'?'Paste. Choose. Download.':page==='discover'?'Find videos, Shorts & creators.':page==='convert'?'Private file processing on your device.':page==='vyron'?'Sky Hop and Perfect Stack. Play anytime.':page==='pro'?'A better workflow, without taking away what makes Free great.':'The essentials about Vyrnivo.'}</p>
    </div>
    {page==='download'&&
      <section className="panel surface-interactive" ref={panelRef} aria-label="Video downloader">
      <form onSubmit={startDownload}>
-      <div className="url-row"><Icon name="download" size={20}/><input ref={inputRef} type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" autoComplete="url" spellCheck={false} value={url} onChange={e=>{setUrl(e.target.value);setSelectedResult(null);setFormError('');setJob(null)}} placeholder="Paste a YouTube or Instagram link" aria-label="Video URL"/>
-       {url?<button type="button" className="icon-action" aria-label="Clear URL" onClick={()=>{setUrl('');setSelectedResult(null);setJob(null);setFormError('');inputRef.current?.focus()}}><Icon name="close" size={18}/></button>:<button type="button" className="paste-btn" onClick={pasteLink}><Icon name="paste" size={16}/> Paste</button>}
+      <div className="url-row"><Icon name="download" size={20}/><input ref={inputRef} type="url" inputMode="url" autoCapitalize="off" autoCorrect="off" autoComplete="url" spellCheck={false} value={url} onChange={e=>{setUrl(e.target.value);setAuthorized(false);setSelectedResult(null);setFormError('');setJob(null)}} placeholder="Paste a YouTube or Instagram link" aria-label="Video URL"/>
+       {url?<button type="button" className="icon-action" aria-label="Clear URL" onClick={()=>{setUrl('');setAuthorized(false);setSelectedResult(null);setJob(null);setFormError('');inputRef.current?.focus()}}><Icon name="close" size={18}/></button>:<button type="button" className="paste-btn" onClick={pasteLink}><Icon name="paste" size={16}/> Paste</button>}
       </div>
       <div className="format-tabs" role="group" aria-label="Download format">
        {[['Video + audio','Video'],['Audio only','Audio'],['Video only','Video only']].map(([value,label])=><button type="button" key={value} className={'format-tab '+(mode===value?'active':'')} aria-pressed={mode===value} onClick={()=>setDownloadMode(value)}>{label}</button>)}
       </div>
+      <label className="web-consent"><input type="checkbox" checked={authorized} onChange={e=>setAuthorized(e.target.checked)}/> I have permission from the rights holder and the source allows this download.</label>
       <div className="form-actions">
        <button className={'options-btn '+(more?'is-open':'')} type="button" aria-expanded={more} aria-controls="download-options" onClick={()=>setMore(v=>!v)}><Icon name="tune" size={18}/> {mode==='Audio only'?(['WAV','Original audio'].includes(container)?container:audioBitrate+' · '+container):quality} <span aria-hidden="true">{more?'−':'+'}</span></button>
-       <button type="submit" className="cta" disabled={busy||status?.enabled===false}>{busy?'Starting…':'Download'}<Icon name="arrow" size={19}/></button>
+       <button type="submit" className="cta" disabled={busy||!authorized||status?.enabled===false||youtubeUnavailable}>{busy?'Starting…':'Download'}<Icon name="arrow" size={19}/></button>
       </div>
       {more&&<div className="advanced" id="download-options">
        {mode!=='Audio only'&&<label>Maximum resolution<select value={quality} onChange={e=>{setQuality(e.target.value);setJob(null)}}>{['720p','1080p'].map(x=><option key={x}>{x}</option>)}</select><small className="quality-help">Up to the selected resolution, depending on what the source provides. The actual output is checked when possible. 4K is planned for Pro.</small></label>}
@@ -399,6 +405,7 @@ function App(){
     </section>
     }
 
+   {page==='convert'&&<LocalConverter/>}
    {page==='vyron'&&<Vyron processing={true}/>}
    <section className="support-section" aria-label="Support Vyrnivo">
     <div className="support-mark" aria-hidden="true">☕</div>
@@ -421,6 +428,7 @@ function App(){
     <div className="faq-head"><p className="faq-eyebrow">Need a hand?</p><h2 id="faq-title">Frequently asked questions</h2></div>
     <div className="faq-items">{faqs.map(([question,answer])=><details key={question} className="faq-item"><summary><span>{question}</span><span className="faq-plus" aria-hidden="true">+</span></summary><p>{answer}</p></details>)}</div>
    </section>}
+   {page==='about'&&<section className="panel web-convert"><h2>Vyrnivo on every device</h2><p>The website is the main Vyrnivo experience. Install it from your browser on supported phones or computers, or keep using the browser without installing anything. The Windows native development preview is optional and separate.</p><p>VXE uses open-source media tools and platform-authorized sources. Online features depend on source availability; the local WAV converter works without a media download server.</p></section>}
    {page==='about'&&<LegalCenter selected={legalSection} onSelect={openLegal}/>} 
    {page==='discover'&&<section className="discover-hub" aria-label="Search videos and public Reels">
      <div className="discover-intro"><strong>Find your next video</strong><p>Explore YouTube and public Instagram results.</p></div>
@@ -450,7 +458,7 @@ function App(){
     </section>
     </section>}
   </main>
-  <footer className="footer"><span className="footer-brand">vyrnivo</span><span className="footer-credit">Built by Aarnav Fbav12</span><nav className="footer-links" aria-label="Policies"><a href="#privacy" onClick={e=>{e.preventDefault();openLegal('privacy')}}>Privacy</a><a href="#terms" onClick={e=>{e.preventDefault();openLegal('terms')}}>Terms</a><a href="#copyright" onClick={e=>{e.preventDefault();openLegal('copyright')}}>Copyright</a><a href="#disclaimer" onClick={e=>{e.preventDefault();openLegal('disclaimer')}}>Notice</a></nav><span className="footer-note">Only save content you have permission to download.</span></footer>
+  <footer className="footer"><span className="footer-brand">vyrnivo</span><span className="footer-credit">Built by Aarnav Fbav12 · Powered by VXE</span><nav className="footer-links" aria-label="Policies"><a href="#privacy" onClick={e=>{e.preventDefault();openLegal('privacy')}}>Privacy</a><a href="#terms" onClick={e=>{e.preventDefault();openLegal('terms')}}>Terms</a><a href="#copyright" onClick={e=>{e.preventDefault();openLegal('copyright')}}>Copyright</a><a href="#disclaimer" onClick={e=>{e.preventDefault();openLegal('disclaimer')}}>Notice</a></nav><span className="footer-note">Only save content you have permission to download.</span></footer>
   {humanCheckOpen&&humanStatus.enabled&&<HumanCheck siteKey={humanStatus.siteKey} onVerified={token=>startDownload(null,token)} onClose={()=>setHumanCheckOpen(false)}/>}
   {preview&&<Preview item={preview} onClose={()=>setPreview(null)}/>}
   {toast&&<div className={"toast toast-"+toast.type} role={toast.type==="warning"?"alert":"status"}><Icon name={toast.type==="success"?"check":toast.type==="warning"?"warning":"info"} size={18}/><span>{toast.message}</span></div>}

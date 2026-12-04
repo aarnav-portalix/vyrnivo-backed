@@ -17,13 +17,15 @@ test('YouTube and Instagram quality choices constrain upstream formats and prese
    const selected=input(url,label);
    assert.equal(validate(selected).height,max);
    const args=argumentsFor(selected,'/tmp/quality-check');
-   const format=args[args.indexOf('-f')+1];
-   assert.ok(format.includes(String(max)),url+' '+label+' should be included in yt-dlp selection');
+   assert.equal(args[args.indexOf('-f')+1],'bestvideo*+bestaudio/best');
+   assert.ok(args.includes('--format-sort-force'));
+   assert.ok(args[args.indexOf('--format-sort')+1].startsWith('res:'+max+','),url+' '+label+' must be included in resolution sorting');
   }
  }
  for(const url of [yt,insta]){
   const best=argumentsFor(input(url,'Best available'),'/tmp/quality-check');
   assert.ok(best.includes('-f'));
+  assert.ok(best[best.indexOf('--format-sort')+1].startsWith('res,'));
   assert.equal(validate(input(url,'Best available')).height,null);
  }
 });
@@ -42,13 +44,15 @@ test('audio bitrates are validated, propagated to extractor, and included in use
  assert.throws(()=>validate({url:yt,mode:'Audio only',quality:'Best available',container:'WAV',audioBitrate:'320 kbps'}));
 });
 
-test('video height probe reads actual stream height, not requested output label',async()=>{
+test('video probe reads actual shorter dimension, not requested output label',async()=>{
  const mock=(command,args)=>{
   assert.equal(command,'ffprobe');
   assert.ok(args.includes('-select_streams'));
+  assert.ok(args.includes('stream=width,height'));
+  assert.ok(args.includes('json'));
   const proc=new EventEmitter();
   proc.stdout=new EventEmitter();proc.kill=()=>{};
-  queueMicrotask(()=>{proc.stdout.emit('data',Buffer.from('480\n'));proc.emit('close',0)});
+  queueMicrotask(()=>{proc.stdout.emit('data',Buffer.from(JSON.stringify({streams:[{width:854,height:480}]})));proc.emit('close',0)});
   return proc;
  };
  assert.equal(await probeVideoHeight('/tmp/fake.mp4',{spawnProcess:mock}),480);
