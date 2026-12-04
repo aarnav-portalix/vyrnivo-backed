@@ -14,7 +14,10 @@ test('logo is used by favicon and installed application manifest',()=>{
  const build=read('build.cjs');
  const manifest=JSON.parse(read('src/manifest.webmanifest'));
  assert.match(build,/src\/vyrnivo-mark\.svg/);
- assert.equal(manifest.icons[0].src,'/favicon.svg');
+ assert.ok(manifest.icons.some(icon=>icon.src==='/icon-192.png'&&icon.sizes==='192x192'&&icon.type==='image/png'));
+ assert.ok(manifest.icons.some(icon=>icon.src==='/icon-512.png'&&icon.sizes==='512x512'&&icon.type==='image/png'));
+ assert.match(build,/pwa-icons\.cjs/);
+ assert.match(read('dist/index.html'),/rel="apple-touch-icon"[^>]*href="\/icon-180\.png"/);
  assert.match(read('src/App.jsx'),/src="\/favicon\.svg"/);
 });
 test('interaction effects avoid perpetual animation and respect motion settings',()=>{
@@ -26,6 +29,8 @@ test('interaction effects avoid perpetual animation and respect motion settings'
 });
 test('service worker version changes to invalidate old cached logo',()=>{
  const sw=read('src/sw.js');
- assert.match(sw,/vyrnivo-shell-v2/);
+ assert.match(sw,/const CACHE='vyrnivo-shell-v3'/);
+ assert.match(sw,/key\.startsWith\('vyrnivo-shell-'\)&&key!==CACHE/);
+ for(const size of [180,192,512])assert.ok(sw.includes('/icon-'+size+'.png'));
  assert.match(sw,/url\.pathname\.startsWith\('\/api\/'\)/);
 });
