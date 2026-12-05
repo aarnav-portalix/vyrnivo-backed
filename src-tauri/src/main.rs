@@ -170,7 +170,13 @@ async fn discover(source: String, query: String, kind: String) -> Result<serde_j
             Err(_)=>return Ok(empty("Vyrnivo search could not connect. Open the original platform to search the same term.".into()))
         };
         if !response.status().is_success(){
-            return Ok(empty(format!("Search service returned HTTP {}. Open the original platform for this search.",response.status().as_u16())));
+            let status=response.status().as_u16();
+            let bytes=std::io::Read::take(response,64*1024);
+            let data:serde_json::Value=serde_json::from_reader(bytes).unwrap_or_default();
+            let reason=if status==503&&source=="instagram"{"Instagram public search providers unavailable"}else if status==429{"Search rate-limited; try later"}else{"Search service unavailable"};
+            let mut result=empty(format!("{reason} (HTTP {status}). Open the original platform for this search."));
+            if let Some(d)=data.get("diagnostics"){result["diagnostics"]=d.clone();}
+            return Ok(result);
         }
         let bytes=std::io::Read::take(response,2_000_001);
         let data:serde_json::Value=match serde_json::from_reader(bytes){
