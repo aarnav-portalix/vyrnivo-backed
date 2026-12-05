@@ -75,6 +75,20 @@ export async function createDownloads({enabled=false,python='python3',onReady,sp
    }
   }
  };
+ const finalizeOutput=async(result,{notify=false}={})=>{
+  const name=result.name;
+  if(typeof name!=='string'||!/^media\.[a-z0-9]+$/i.test(name)||result.path!==join(j.dir,name))throw Error('The media engine returned an invalid output file.');
+  const info=await stat(result.path);
+  if(!info.isFile()||!info.size||info.size>200*1024*1024)throw Error('The media engine returned an empty or oversized file.');
+  if(result.bytes!==undefined&&result.bytes!==info.size)throw Error('The media engine returned an incomplete file.');
+  Object.assign(j,result,{bytes:info.size,actualQuality:null});
+  await verifyActualQuality();await applyDownloadName(result.sourceTitle);
+  Object.assign(j,{state:'ready',stage:'Ready',progressPercent:100,expiresAt:now()+600000,
+   failureCode:null,error:null,canRetryWithDifferentFormat:false,estimatedSecondsRemaining:null,
+   progressSource:null,progressUpdatedAt:null,speedBytesPerSecond:null,transferredBytes:null,totalBytes:null});
+  successful.set(j.requestKey,j.id);recentSourceFailures.delete(input.url);
+  if(notify&&onReady&&j.bytes<=50*1024*1024){try{j.hosted=await onReady(j.path,j.name)}catch{j.hosted={notice:'External hosting failed; direct download remains available.'}}}
+ };
  const youtubeInput=isYouTubeSource(input.url);
  const useBackupFirst=false; // Respect known upstream rate limits.
  const tryOwned=async()=>{
@@ -82,10 +96,7 @@ export async function createDownloads({enabled=false,python='python3',onReady,sp
   const result=await downloadViaOwnedEngine(input,j.dir,{
    config:ownedEngineConfig,fetchImpl,onProgress:p=>Object.assign(j,p),now
   });
-  Object.assign(j,result);await verifyActualQuality();await applyDownloadName(result.sourceTitle);
-  Object.assign(j,{state:'ready',stage:'Ready',progressPercent:100,
-   expiresAt:now()+600000,failureCode:null,error:null,canRetryWithDifferentFormat:false});
-  successful.set(j.requestKey,j.id);recentSourceFailures.delete(input.url);
+  await finalizeOutput(result);
  };
 
  const backup=async()=>{
@@ -94,10 +105,7 @@ export async function createDownloads({enabled=false,python='python3',onReady,sp
   const result=input.mode==='Audio only'&&(['M4A','WAV'].includes(input.container)||input.audioBitrate!=='Source'&&input.container==='MP3')
    ?await convertAudio(downloaded,j.dir,input.container,{audioBitrate:input.audioBitrate,onProgress:p=>Object.assign(j,p)})
    :downloaded;
-  Object.assign(j,result);await verifyActualQuality();await applyDownloadName(downloaded.sourceTitle||result.sourceTitle);
-  Object.assign(j,{expiresAt:now()+600000,state:'ready',stage:'Ready',progressPercent:100,
-   estimatedSecondsRemaining:null,progressSource:null,failureCode:null,error:null,canRetryWithDifferentFormat:false});
-  successful.set(j.requestKey,j.id);
+  await finalizeOutput({...result,sourceTitle:downloaded.sourceTitle||result.sourceTitle});
  };
  try{await mkdir(j.dir,{recursive:true,mode:0o700});
  if(ownedEngineConfig&&now()>=ownedRetryAt){
@@ -113,10 +121,7 @@ export async function createDownloads({enabled=false,python='python3',onReady,sp
   try{
    j.stage='Checking public Instagram media';
    const result=await downloadPublicInstagram(input,j.dir,{fetchImpl});
-   Object.assign(j,result);
-   await verifyActualQuality();await applyDownloadName(result.sourceTitle);
-   Object.assign(j,{state:'ready',stage:'Ready',progressPercent:100,expiresAt:now()+600000,failureCode:null,error:null});
-   successful.set(j.requestKey,j.id);return;
+   await finalizeOutput(result);return;
   }catch(error){
    console.info('vxe_public_instagram_unavailable',JSON.stringify({reason:error?.message||'unknown'}));
    await rm(j.dir,{recursive:true,force:true});await mkdir(j.dir,{recursive:true,mode:0o700});
@@ -140,7 +145,7 @@ export async function createDownloads({enabled=false,python='python3',onReady,sp
  console.error('extractor_failure',code,JSON.stringify({source:youtubeInput?'youtube':'instagram',reason:failure.code,mode:input.mode,container:input.container,quality:input.quality}));
  reject(Error(failure.message))
  }})});
- j.stage='Finalizing media';j.progressPercent=null;j.estimatedSecondsRemaining=null;j.progressSource=null;const seenFiles=await readdir(j.dir);const names=seenFiles.filter(n=>/^media\.[a-z0-9]+$/i.test(n)&&!n.endsWith('.part'));if(names.length!==1){console.warn('extractor_no_output',JSON.stringify({origin:new URL(input.url).hostname,files:seenFiles.map(n=>n.replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,60)).slice(0,12),stdout:stdout.replace(/https?:\/\/[^\s]+/g,'[url]').slice(-1200),stderr:stderr.replace(/https?:\/\/[^\s]+/g,'[url]').slice(-800)}));throw Error(/does not pass filter|duration|not available/i.test(stdout)?'The source video was skipped by media metadata filters.':'The extractor returned no downloadable media. This Reel may be inaccessible from the server.');}j.path=join(j.dir,names[0]);j.bytes=(await stat(j.path)).size;if(!j.bytes||j.bytes>200*1024*1024)throw Error('This file exceeds the 200 MB server limit.');j.name=names[0];await verifyActualQuality();await applyDownloadName(titleFromExtractorLog(stdout));j.expiresAt=now()+600000;j.state='ready';j.progressPercent=100;j.stage='Ready';successful.set(j.requestKey,j.id);if(onReady&&j.bytes<=50*1024*1024){try{j.hosted=await onReady(j.path,j.name)}catch{j.hosted={notice:'External hosting failed; direct download remains available.'}}}
+ j.stage='Finalizing media';j.progressPercent=null;j.estimatedSecondsRemaining=null;j.progressSource=null;const seenFiles=await readdir(j.dir);const names=seenFiles.filter(n=>/^media\.[a-z0-9]+$/i.test(n)&&!n.endsWith('.part'));if(names.length!==1){console.warn('extractor_no_output',JSON.stringify({origin:new URL(input.url).hostname,files:seenFiles.map(n=>n.replace(/[^a-zA-Z0-9_.-]/g,'_').slice(0,60)).slice(0,12),stdout:stdout.replace(/https?:\/\/[^\s]+/g,'[url]').slice(-1200),stderr:stderr.replace(/https?:\/\/[^\s]+/g,'[url]').slice(-800)}));throw Error(/does not pass filter|duration|not available/i.test(stdout)?'The source video was skipped by media metadata filters.':'The extractor returned no downloadable media. This Reel may be inaccessible from the server.');}await finalizeOutput({path:join(j.dir,names[0]),name:names[0],sourceTitle:titleFromExtractorLog(stdout)},{notify:true});
  }catch(e){
   if(youtubeInput&&!useBackupFirst&&canTryFallback(input)&&['SOURCE_NETWORK_ERROR','MEDIA_FORMAT_UNAVAILABLE'].includes(j.failureCode)){
    try{await rm(j.dir,{recursive:true,force:true});await mkdir(j.dir,{recursive:true,mode:0o700});await backup();return}
